@@ -1,1 +1,3 @@
-int verbosity(); void log_error() { (void)verbosity(); }
+int verbosity();
+int calls = 0;
+void log_error() { calls += verbosity(); }

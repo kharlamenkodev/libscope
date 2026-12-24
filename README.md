@@ -19,7 +19,32 @@ libscope -i tests/targets.dot report demo-report.html
 
 The example has four targets. The cycle is config → parser → logging → config.
 Client depends on parser and sits outside the cycle. Removing config → parser in memory breaks the loop.
-In the source, moving reload() into client.cpp would let you remove that link. Validate callers, link the final application and run tests before accepting a real fix.
+
+## Original and repaired demo builds
+
+The `example` directory builds one source tree two ways. By default `reload()` is
+compiled into `config` and `config` links `parser`, producing the cyclic build.
+With `-DLIBSCOPE_REPAIRED=ON`, `reload()` moves into `client` and the
+`config → parser` link disappears, so the cycle is gone without any simulated
+removal. Both builds link the `demo` executable, which calls `run()` and
+`reload()` and prints `log_calls=2` (each `log_error` call adds `verbosity()`,
+so anything else exits nonzero).
+
+From the repository root:
+
+```sh
+# Build both variants in isolated directories, run them, and check the
+# graphs with the CLI: only the original reports the cycle.
+bash tests/demo.sh
+
+# Or drive a single variant yourself:
+cmake -S example -B build/demo -DLIBSCOPE_REPAIRED=ON --graphviz="$PWD/build/demo/targets.dot"
+cmake --build build/demo
+build/demo
+libscope -i build/demo/targets.dot cycles --fail
+```
+
+`cycles --fail` exits 1 on the original graph and 0 on the repaired one.
 
 ## Use your own project
 

@@ -15,3 +15,4 @@ jobs:
           cmake --build target/demo
           cargo run --locked -- -i target/demo/targets.dot summary | jq -e '.data.cyclic_groups == 1'
           cargo run --locked -- -i target/demo/targets.dot --without config parser cycles --fail
+      - run: bash tests/demo.sh
