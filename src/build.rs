@@ -28,6 +28,9 @@ pub struct BuildInventory {
     pub targets: BTreeMap<String, TargetCoverage>,
     /// Sorted, actionable evidence gaps.
     pub gaps: Vec<Gap>,
+    /// Header prerequisite evidence summary; `requested` is false when no
+    /// dependency file directory was passed.
+    pub headers: crate::headers::HeaderSummary,
 }
 
 #[derive(Serialize, Debug)]
@@ -98,7 +101,14 @@ struct ReplyRef {
 
 #[derive(Deserialize)]
 struct Codemodel {
+    paths: Option<CodemodelPaths>,
     configurations: Vec<Configuration>,
+}
+
+#[derive(Deserialize)]
+struct CodemodelPaths {
+    source: Option<PathBuf>,
+    build: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +129,18 @@ struct TargetReply {
     #[serde(rename = "type")]
     kind: Option<String>,
     artifacts: Option<Vec<Artifact>>,
+    sources: Option<Vec<SourceEntry>>,
+    paths: Option<TargetPaths>,
+}
+
+#[derive(Deserialize)]
+struct SourceEntry {
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct TargetPaths {
+    source: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +186,16 @@ pub(crate) struct LoadedSelection {
     pub gaps: Vec<Gap>,
     pub build_target_names: BTreeSet<String>,
     pub artifact_owners: BTreeMap<PathBuf, Vec<String>>,
+    /// Absolute source directory reported by the selected codemodel, when
+    /// every referenced reply agrees on one.
+    pub source_root: Option<PathBuf>,
+    /// Absolute build directory reported by the selected codemodel. Relative
+    /// paths in compiler dependency files are normalized against this root:
+    /// CMake drives compilers with the build directory as working directory.
+    pub build_root: Option<PathBuf>,
+    /// Normalized absolute source paths per matched DOT target. Header
+    /// ownership is derived only from this explicit metadata.
+    pub target_sources: BTreeMap<String, Vec<PathBuf>>,
 }
 
 impl LoadedSelection {
@@ -174,6 +206,9 @@ impl LoadedSelection {
             gaps: Vec::new(),
             build_target_names: BTreeSet::new(),
             artifact_owners: BTreeMap::new(),
+            source_root: None,
+            build_root: None,
+            target_sources: BTreeMap::new(),
         }
     }
 }
@@ -253,6 +288,19 @@ pub(crate) fn load_selection(
     };
 
     let configurations = codemodel.configurations;
+    // Top-level roots from the codemodel. Target-level paths and source
+    // entries are documented as relative to these directories (with `.` for
+    // the top level itself) when they are not absolute.
+    let top_source = codemodel
+        .paths
+        .as_ref()
+        .and_then(|p| p.source.as_ref().filter(|root| root.is_absolute()).cloned());
+    let top_build = codemodel
+        .paths
+        .as_ref()
+        .and_then(|p| p.build.as_ref().filter(|root| root.is_absolute()).cloned());
+    loaded.source_root = top_source.clone();
+    loaded.build_root = top_build.clone().or_else(|| Some(selection.root.clone()));
     let selected = match &selection.config {
         Some(name) => {
             let mut found = configurations.iter().filter(|c| c.name == *name);
@@ -319,6 +367,42 @@ pub(crate) fn load_selection(
             .map(build_kind)
             .unwrap_or("unknown")
             .to_owned();
+        // Target-level paths and source entries are documented as relative
+        // to the codemodel top-level directories (with `.` for the top level
+        // itself) when they are not absolute.
+        let resolve = |path: &Option<PathBuf>, root: &Option<PathBuf>| -> Option<PathBuf> {
+            path.as_ref().and_then(|path| {
+                if path.is_absolute() {
+                    Some(crate::headers::normalize_path(path))
+                } else {
+                    root.as_ref()
+                        .map(|root| crate::headers::normalize_path(&root.join(path)))
+                }
+            })
+        };
+        let target_source_dir = resolve(
+            &reply.paths.as_ref().and_then(|p| p.source.clone()),
+            &top_source,
+        );
+        let mut sources = Vec::new();
+        for entry in reply.sources.unwrap_or_default() {
+            if entry.path.is_absolute() {
+                sources.push(crate::headers::normalize_path(&entry.path));
+            } else if let Some(dir) = &target_source_dir {
+                sources.push(crate::headers::normalize_path(&dir.join(&entry.path)));
+            } else {
+                loaded.gaps.push(Gap::new(
+                    "unresolved_source_root",
+                    format!(
+                        "target '{}' reports relative source path {} without a codemodel source root; ownership cannot be established",
+                        target.name,
+                        entry.path.display()
+                    ),
+                    "regenerate the build with a CMake version whose codemodel reports top-level source and build paths",
+                ));
+            }
+        }
+        loaded.target_sources.insert(target.name.clone(), sources);
         let artifacts = reply
             .artifacts
             .unwrap_or_default()
@@ -418,7 +502,11 @@ pub(crate) fn load_selection(
 pub fn inspect(
     graph: &Graph,
     selection: Option<&BuildSelection>,
+    depfiles: Option<&Path>,
 ) -> Result<BuildInventory, String> {
+    if depfiles.is_some() && selection.is_none() {
+        return Err("header evidence requires --build-dir".to_owned());
+    }
     let mut inventory = BuildInventory {
         scope: Scope {
             dot: "requested",
@@ -427,11 +515,15 @@ pub fn inspect(
         configuration: None,
         targets: BTreeMap::new(),
         gaps: Vec::new(),
+        headers: crate::headers::not_requested(),
     };
     let Some(selection) = selection else {
         return Ok(inventory);
     };
     inventory.scope.binary = "requested";
+    if let Some(dir) = depfiles {
+        inventory.headers = crate::headers::summarize(graph, selection, dir)?;
+    }
     let mut loaded = load_selection(graph, selection)?;
     let dot_names: BTreeSet<&str> = graph.target_names().collect();
     for name in &loaded.build_target_names {

@@ -105,8 +105,8 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | hotspots [--limit N] | targets ranked by descending unique fan-in plus fan-out, then name; N defaults to 20 and must be at least 1; returned and total counts are reported |
 | simulate FROM TO | from, to, removed_scopes, before group summary, after residual groups, cyclic targets before and after, largest remaining cyclic size and remaining cyclic links |
 | suggest TARGET | target, group summary, cyclic targets before, candidate total and ordered rows with per-row before/after counts and raw reductions |
-| why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps |
-| doctor | scope, selected configuration, per-target artifact states and sorted evidence gaps |
+| why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps; with --depfiles, header prerequisite evidence |
+| doctor | scope, selected configuration, per-target artifact states, a header evidence summary and sorted evidence gaps |
 | report FILE | path to a newly created HTML file, existing files are protected |
 
 Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
@@ -155,6 +155,51 @@ doctor maps canonical DOT target names to the referenced codemodel target replie
 
 doctor runs the same requested scan diagnostics as why for every present, scannable artifact, so both commands agree about the same artifact gaps.
 
+### Header prerequisites from dependency files
+
+Pass `--depfiles DIR` before `why` or `doctor` (it requires `--build-dir`) to
+read compiler-generated dependency files and surface compile-time coupling
+that binary evidence cannot see: a pair can carry header evidence while
+having zero known binary references, and a header-only relationship never
+adds or removes a declared link.
+
+Supported input is the documented GCC/Clang Make-style subset produced by
+`-MD`/`-MMD`: one or more `targets: prerequisites` rules per file,
+backslash-newline continuations, backslash-escaped spaces and backslashes,
+and empty phony rules, which are ignored. Every regular file under `DIR` is
+read recursively; no make or compiler is ever executed. Any other shape is
+reported as a `malformed_depfile` gap rather than partially parsed.
+
+Path assumptions: CMake drives the compiler with the build directory as
+working directory, so relative prerequisite paths in a dependency file are
+normalized against the build root reported by the codemodel (falling back to
+`--build-dir`). Per the CMake File API reference, target-level `paths` and
+`source` entries may be relative to the codemodel top-level source and build
+directories; they are resolved against those roots (with `.` for the top
+level itself). A relative source path that cannot be resolved because no
+root is available is an explicit `unresolved_source_root` gap, because
+ownership cannot be established.
+
+A dependency file lists prerequisites; it never proves which include was
+direct, so every record is emitted with `direct_include: false`. A rule's
+consumer is matched only through unique source ownership or an unambiguous
+object-name mapping (a `<name>.o` rule output whose `<name>` matches a source
+file owned by exactly one target); ownership is never inferred from the
+nearest directory. Header ownership comes only from explicit target source
+metadata: one owner is `known`, several owners keep every candidate as
+`ambiguous`, and no owner is `unknown`. Ambiguous and unknown records stay
+visible in the output but are counted separately from `confirmed_pairs`, so
+they can never be attributed to one provider by accident.
+
+`why FROM TO` gains a `headers` section with per-record provenance
+(`compiler_depfile`), the consumer source, the normalized prerequisite, the
+ownership status and the selected configuration, plus counts and gaps. Known
+owners other than `TO` drop out of a pair query while ambiguous and unknown
+records remain visible. `doctor` reports a compact summary under `headers`
+(`requested`, counts and gaps). Gap codes: `missing_depfiles_dir`,
+`unreadable_depfile`, `malformed_depfile` and `unresolved_source_root`.
+
+
 ```json
 {"schema_version":1,"without":[],"data":{"cyclic_groups":1,"cyclic_targets":3,"links":4,"targets":4}}
 ```
@@ -164,6 +209,7 @@ doctor runs the same requested scan diagnostics as why for every present, scanna
 - src/cmake.rs imports the default CMake DOT dialect using regex. General DOT and custom node syntax are outside the contract.
 - src/build.rs selects a configuration from CMake File API replies and reports artifact coverage as typed gaps. It reads an existing build only and invents no artifact paths.
 - src/symbols.rs reads static archives and standalone ELF relocatable objects through the object crate, matches exact symbol bytes before demangling, and reports referring members plus candidate providers with binding strength, provider count and scan coverage as independent facts. Weak references, duplicate providers, unresolved symbols, thin archives, opaque LTO objects and unreadable members stay explicit; scan failures become typed gaps while valid siblings remain inspectable, never proof of absence.
+- src/headers.rs parses the GCC/Clang Make-style dependency-file subset without executing make or compilers, normalizes relative prerequisite paths against the build root and derives header ownership only from explicit File API target sources. Prerequisite records never claim a direct include; ambiguous and unknown ownership stay visible and outside confirmed counts.
 - src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. src/metrics.rs computes impact and hotspot rankings on the collapsed directed index: one SCC membership map per invocation, unique neighbor counts, per-target cyclic outgoing links distinct from component link totals, and hotspots selected by connectivity before transitive traversals. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
 - src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
 - The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.

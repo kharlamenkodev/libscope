@@ -27,6 +27,9 @@ pub struct Explanation {
     /// Member-level binary observations measured on the selected build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbols: Option<symbols::SymbolEvidence>,
+    /// Header prerequisite observations from compiler dependency files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<crate::headers::HeaderEvidence>,
 }
 
 /// Declared scopes recorded for one hop of the path.
@@ -40,17 +43,22 @@ pub struct HopScopes {
 impl Graph {
     /// Explain the declared relationship from `from` to `to`.
     pub fn explain(&self, from: &str, to: &str) -> Result<Explanation, String> {
-        self.explain_with_build(from, to, None)
+        self.explain_with_build(from, to, None, None)
     }
 
     /// Explain the declared relationship and optionally attach binary symbol
-    /// observations from an existing selected build.
+    /// observations from an existing selected build and header prerequisite
+    /// observations from a directory of compiler dependency files.
     pub fn explain_with_build(
         &self,
         from: &str,
         to: &str,
         selection: Option<&BuildSelection>,
+        depfiles: Option<&std::path::Path>,
     ) -> Result<Explanation, String> {
+        if depfiles.is_some() && selection.is_none() {
+            return Err("header evidence requires --build-dir".to_owned());
+        }
         let path: Option<Vec<String>> = self
             .index()
             .path(from, to)?
@@ -68,6 +76,16 @@ impl Graph {
         let symbols = selection
             .map(|selection| symbols::collect(self, selection, from, Some(to)))
             .transpose()?;
+        let headers = match (selection, depfiles) {
+            (Some(selection), Some(dir)) => Some(crate::headers::collect(
+                self,
+                selection,
+                dir,
+                Some(from),
+                Some(to),
+            )?),
+            _ => None,
+        };
         Ok(Explanation {
             from: from.to_owned(),
             to: to.to_owned(),
@@ -76,6 +94,7 @@ impl Graph {
             path,
             hops,
             symbols,
+            headers,
         })
     }
 

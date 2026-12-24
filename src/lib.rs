@@ -1,6 +1,7 @@
 //! Deterministic queries over a configured CMake target graph.
 pub mod build;
 pub mod cmake;
+pub mod headers;
 pub mod metrics;
 pub mod simulation;
 pub mod suggest;

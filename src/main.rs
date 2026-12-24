@@ -22,6 +22,9 @@ struct Cli {
     /// Configuration name inside the build directory
     #[arg(long, value_name = "NAME", requires = "build_dir")]
     config: Option<String>,
+    /// Directory with compiler-generated dependency files (GCC/Clang -MD/-MMD) for doctor and why
+    #[arg(long, value_name = "DIR", requires = "build_dir")]
+    depfiles: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -102,7 +105,12 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
                     root: root.clone(),
                     config: cli.config.clone(),
                 });
-            json!(graph.explain_with_build(&from, &to, selection.as_ref())?)
+            json!(graph.explain_with_build(
+                &from,
+                &to,
+                selection.as_ref(),
+                cli.depfiles.as_deref()
+            )?)
         }
         Command::Doctor => {
             let selection = cli
@@ -112,7 +120,11 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
                     root: root.clone(),
                     config: cli.config.clone(),
                 });
-            json!(libscope::build::inspect(&graph, selection.as_ref())?)
+            json!(libscope::build::inspect(
+                &graph,
+                selection.as_ref(),
+                cli.depfiles.as_deref()
+            )?)
         }
         Command::Path { from, to } => json!({"path":graph.index().path(&from,&to)?}),
         Command::Impact { target } => json!(graph.index().impact(&target)?),
