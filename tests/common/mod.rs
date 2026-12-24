@@ -36,6 +36,29 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// Render a minimal CMake DOT dialect fixture. Node IDs equal target
+/// names; `scopes` repeats a pair once per declared scope.
+pub fn dot(targets: &[&str], edges: &[(&str, &str, &str)]) -> String {
+    let mut out = String::from("digraph \"fixture\" {\n");
+    for target in targets {
+        out.push_str(&format!(
+            "\"{target}\" [ label = \"{target}\", shape = octagon ];\n"
+        ));
+    }
+    for (from, to, scope) in edges {
+        let style = match *scope {
+            "PRIVATE" => "dotted",
+            "INTERFACE" => "dashed",
+            _ => "solid",
+        };
+        out.push_str(&format!(
+            "\"{from}\" -> \"{to}\" [ style = {style} ] // {from} -> {to} ({scope})\n"
+        ));
+    }
+    out.push('}');
+    out
+}
+
 pub type TargetSpec<'a> = (&'a str, &'a str, &'a [&'a str]);
 
 /// Write a minimal File API reply tree: one index, one codemodel referencing

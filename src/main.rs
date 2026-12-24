@@ -62,6 +62,8 @@ enum Command {
     },
     /// Preview removing one connection inside a cyclic group
     Simulate { from: String, to: String },
+    /// Rank candidate removals inside the cyclic group of a target
+    Suggest { target: String },
     /// Write a self-contained offline HTML report to a new file
     Report { output: PathBuf },
 }
@@ -118,6 +120,7 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
         Command::Simulate { from, to } => {
             json!(libscope::simulation::simulate(&graph, &from, &to)?)
         }
+        Command::Suggest { target } => json!(libscope::suggest::suggest(&graph, &target)?),
         Command::Report { output } => {
             let html = graph.html();
             fs::File::create_new(&output)

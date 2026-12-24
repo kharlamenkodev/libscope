@@ -6,30 +6,7 @@ use serde_json::{Value, json};
 use std::fs;
 
 mod common;
-use common::{cli_with_input, temp_dir};
-
-/// Render a minimal CMake DOT dialect fixture. Node IDs equal target
-/// names; `scopes` repeats a pair once per declared scope.
-fn dot(targets: &[&str], edges: &[(&str, &str, &str)]) -> String {
-    let mut out = String::from("digraph \"fixture\" {\n");
-    for target in targets {
-        out.push_str(&format!(
-            "\"{target}\" [ label = \"{target}\", shape = octagon ];\n"
-        ));
-    }
-    for (from, to, scope) in edges {
-        let style = match *scope {
-            "PRIVATE" => "dotted",
-            "INTERFACE" => "dashed",
-            _ => "solid",
-        };
-        out.push_str(&format!(
-            "\"{from}\" -> \"{to}\" [ style = {style} ] // {from} -> {to} ({scope})\n"
-        ));
-    }
-    out.push('}');
-    out
-}
+use common::{cli_with_input, dot, temp_dir};
 
 fn without_pair<'a>(
     edges: &'a [(&'a str, &'a str, &'a str)],

@@ -39,12 +39,57 @@ pub struct Simulation {
 }
 
 /// Distinct internal directed connections inside `members`.
-fn internal_links(graph: &DiGraphMap<&str, ()>, members: &[&str]) -> usize {
+pub(crate) fn internal_links(graph: &DiGraphMap<&str, ()>, members: &[&str]) -> usize {
     let set: BTreeSet<&str> = members.iter().copied().collect();
     members
         .iter()
         .map(|v| graph.neighbors(v).filter(|w| set.contains(w)).count())
         .sum()
+}
+
+/// Residual cyclic groups after removing the internal connection
+/// `from` -> `to`, restricted to `members`, sorted by size then members.
+/// The caller validates that the pair belongs to the group; nodes are
+/// inserted first so isolated members stay present.
+pub(crate) fn residual_groups(
+    graph: &DiGraphMap<&str, ()>,
+    members: &[&str],
+    from: &str,
+    to: &str,
+) -> Vec<GroupSummary> {
+    let mut local = DiGraphMap::new();
+    for &node in members {
+        local.add_node(node);
+    }
+    let set: BTreeSet<&str> = members.iter().copied().collect();
+    for &node in members {
+        for neighbor in graph.neighbors(node) {
+            if set.contains(neighbor) && (node, neighbor) != (from, to) {
+                local.add_edge(node, neighbor, ());
+            }
+        }
+    }
+    let mut after: Vec<GroupSummary> = kosaraju_scc(&local)
+        .into_iter()
+        .map(|mut group| {
+            group.sort_unstable();
+            let links = internal_links(&local, &group);
+            (group, links)
+        })
+        // Same singleton self-link rule as Index::cycles().
+        .filter(|(group, _)| group.len() > 1 || local.contains_edge(group[0], group[0]))
+        .map(|(group, links)| GroupSummary {
+            members: group.into_iter().map(str::to_owned).collect(),
+            links,
+        })
+        .collect();
+    after.sort_by(|a, b| {
+        a.members
+            .len()
+            .cmp(&b.members.len())
+            .then(a.members.cmp(&b.members))
+    });
+    after
 }
 
 /// Simulate removing the directed connection `from` -> `to`.
@@ -80,41 +125,7 @@ pub fn simulate(graph: &Graph, from: &str, to: &str) -> Result<Simulation, Strin
         ));
     }
     let before_links = internal_links(&index.graph, &members);
-    // Rebuild only the original group: insert all nodes first so isolated
-    // members stay present, then every internal connection except the
-    // removed direction.
-    let mut local = DiGraphMap::new();
-    for &node in &members {
-        local.add_node(node);
-    }
-    let set: BTreeSet<&str> = members.iter().copied().collect();
-    for &node in &members {
-        for neighbor in index.graph.neighbors(node) {
-            if set.contains(neighbor) && (node, neighbor) != (from, to) {
-                local.add_edge(node, neighbor, ());
-            }
-        }
-    }
-    let mut after: Vec<GroupSummary> = kosaraju_scc(&local)
-        .into_iter()
-        .map(|mut group| {
-            group.sort_unstable();
-            let links = internal_links(&local, &group);
-            (group, links)
-        })
-        // Same singleton self-link rule as Index::cycles().
-        .filter(|(group, _)| group.len() > 1 || local.contains_edge(group[0], group[0]))
-        .map(|(group, links)| GroupSummary {
-            members: group.into_iter().map(str::to_owned).collect(),
-            links,
-        })
-        .collect();
-    after.sort_by(|a, b| {
-        a.members
-            .len()
-            .cmp(&b.members.len())
-            .then(a.members.cmp(&b.members))
-    });
+    let after = residual_groups(&index.graph, &members, from, to);
     let cyclic_targets_after = after.iter().map(|g| g.members.len()).sum();
     let largest_remaining_cyclic_size = after.iter().map(|g| g.members.len()).max().unwrap_or(0);
     let remaining_cyclic_links = after.iter().map(|g| g.links).sum();
