@@ -6,6 +6,10 @@ on:
         description: Existing release tag to package
         required: true
         type: string
+      cross_arm:
+        description: Build Apple Silicon on Intel when native runners are unavailable
+        type: boolean
+        default: false
   push:
     tags: ['v*']
     branches: [main]
@@ -24,7 +28,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          - os: macos-15
+          - os: ${{ inputs.cross_arm && 'macos-15-intel' || 'macos-26' }}
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
@@ -43,20 +47,27 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
-      - name: Build, package and run the native installer
+      - name: Build, package and verify the installer
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          rustup target add "$TARGET"
           cargo build --locked --release --target "$TARGET"
           binary="target/$TARGET/release/libscope"
-          tag="v$("$binary" --version | cut -d' ' -f2)"
+          tag="v$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "libscope") | .version')"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$tag" = "$GITHUB_REF_NAME"; fi
           if [[ -n "$REQUESTED_TAG" ]]; then test "$tag" = "$REQUESTED_TAG"; fi
           stem="libscope-$tag-$TARGET"
           mkdir -p "dist/$tag/$stem"
           cp "$binary" README.md "dist/$tag/$stem/"
           (cd "dist/$tag" && COPYFILE_DISABLE=1 tar -czf "$stem.tar.gz" "$stem" && shasum -a 256 "$stem.tar.gz" > SHA256SUMS)
+          if [[ "$TARGET" == aarch64-apple-darwin && "$(uname -m)" == x86_64 ]]; then
+            lipo -verify_arch arm64 "$binary"
+            codesign --verify "$binary"
+            echo "::notice::Cross-built on Intel. ARM executable verified statically only."
+            exit 0
+          fi
           LIBSCOPE_RELEASE_DOWNLOAD_BASE="file://$PWD/dist" LIBSCOPE_VERSION="$tag" \
             LIBSCOPE_INSTALL_DIR="$RUNNER_TEMP/test bin" sh "$RUNNER_TEMP/install.sh"
           "$RUNNER_TEMP/test bin/libscope" -i tests/targets.dot summary | jq -e '.data.cyclic_groups == 1'
