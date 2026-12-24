@@ -40,6 +40,8 @@ enum Command {
         #[arg(long)]
         transitive: bool,
     },
+    /// Explain the declared relationship between two targets
+    Why { from: String, to: String },
     /// Find a shortest nonempty dependency path, or null
     Path { from: String, to: String },
     /// Write a self-contained offline HTML report to a new file
@@ -72,6 +74,7 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
             reverse,
             transitive,
         } => json!({"targets":graph.index().dependencies(&target,reverse,transitive)?}),
+        Command::Why { from, to } => json!(graph.explain(&from, &to)?),
         Command::Path { from, to } => json!({"path":graph.index().path(&from,&to)?}),
         Command::Report { output } => {
             let html = graph.html();

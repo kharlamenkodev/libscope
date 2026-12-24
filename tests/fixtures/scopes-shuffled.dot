@@ -1,0 +1,13 @@
+digraph "scopes" {
+    "node3" [ label = "config", shape = octagon ];
+    "node1" [ label = "parser", shape = octagon ];
+    "node4" [ label = "plugin", shape = octagon ];
+    "node2" [ label = "logging", shape = octagon ];
+    "node0" [ label = "client", shape = octagon ];
+    "node1" -> "node2" [ style = dotted ] // parser -> logging (PRIVATE)
+    "node4" -> "node4" [ style = solid ] // plugin -> plugin (PUBLIC)
+    "node2" -> "node3" [ style = solid ] // logging -> config (PUBLIC)
+    "node0" -> "node1" [ style = dashed ] // client -> parser (INTERFACE)
+    "node0" -> "node1" [ style = solid ] // client -> parser (PUBLIC)
+    "node3" -> "node1" [ style = dotted ] // config -> parser (PRIVATE)
+}

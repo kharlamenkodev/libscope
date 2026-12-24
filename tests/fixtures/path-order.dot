@@ -1,0 +1,7 @@
+digraph "path-order" {
+    "n0" [ label = "z", shape = octagon ];
+    "n1" [ label = "a", shape = octagon ];
+    "n2" [ label = "b", shape = octagon ];
+    "n0" -> "n1" [ style = dotted ] // z -> a (PRIVATE)
+    "n1" -> "n2" [ style = solid ] // a -> b (PUBLIC)
+}

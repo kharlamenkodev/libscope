@@ -1,5 +1,6 @@
 //! Deterministic queries over a configured CMake target graph.
 pub mod cmake;
+pub mod why;
 use petgraph::{Direction, algo::kosaraju_scc, graphmap::DiGraphMap};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

@@ -12,6 +12,7 @@ cargo install --locked --path .
 libscope -i tests/targets.dot summary
 libscope -i tests/targets.dot cycles
 libscope -i tests/targets.dot path client logging
+libscope -i tests/targets.dot why config parser
 libscope -i tests/targets.dot deps parser --reverse --transitive
 libscope -i tests/targets.dot --without config parser cycles --fail
 libscope -i tests/targets.dot report demo-report.html
@@ -77,9 +78,12 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | cycles [--fail] | cycles with sorted members, count of distinct internal connections and one concrete closed path per group |
 | deps NAME [--reverse] [--transitive] | sorted targets, optionally consumers or all reachable targets excluding the start |
 | path FROM TO | shortest nonempty path or null if unreachable |
+| why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links only |
 | report FILE | path to a newly created HTML file, existing files are protected |
 
 Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
+
+why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. The command reads only the DOT export: it needs no build tree, writes no files, and never reports a link as safe to remove. Evidence fields such as referencing archive members are reserved for a later release.
 
 ```json
 {"schema_version":1,"without":[],"data":{"cyclic_groups":1,"cyclic_targets":3,"links":4,"targets":4}}
