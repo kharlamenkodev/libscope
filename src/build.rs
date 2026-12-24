@@ -154,30 +154,35 @@ fn build_kind(cmake_type: &str) -> &'static str {
     }
 }
 
-/// Inspect artifact coverage for the DOT graph against an existing build.
-///
-/// `selection` is None for a DOT-only query: the result marks binary evidence
-/// `not_requested` and stays free of missing-binary warnings. Selection errors
-/// (unknown or ambiguous configuration) are returned as `Err` for exit 2.
-pub fn inspect(
-    graph: &Graph,
-    selection: Option<&BuildSelection>,
-) -> Result<BuildInventory, String> {
-    let mut inventory = BuildInventory {
-        scope: Scope {
-            dot: "requested",
-            binary: "not_requested",
-        },
-        configuration: None,
-        targets: BTreeMap::new(),
-        gaps: Vec::new(),
-    };
-    let Some(selection) = selection else {
-        return Ok(inventory);
-    };
-    inventory.scope.binary = "requested";
-    let gaps = &mut inventory.gaps;
+pub(crate) struct LoadedSelection {
+    pub configuration: Option<String>,
+    pub targets: BTreeMap<String, TargetCoverage>,
+    pub gaps: Vec<Gap>,
+    pub build_target_names: BTreeSet<String>,
+    pub artifact_owners: BTreeMap<PathBuf, Vec<String>>,
+}
 
+impl LoadedSelection {
+    fn new() -> Self {
+        LoadedSelection {
+            configuration: None,
+            targets: BTreeMap::new(),
+            gaps: Vec::new(),
+            build_target_names: BTreeSet::new(),
+            artifact_owners: BTreeMap::new(),
+        }
+    }
+}
+
+/// Load the selected build inventory without rendering doctor-specific gaps.
+///
+/// This is the shared source of artifact paths for evidence collectors. It
+/// never scans the filesystem for artifacts and it never invents paths.
+pub(crate) fn load_selection(
+    graph: &Graph,
+    selection: &BuildSelection,
+) -> Result<LoadedSelection, String> {
+    let mut loaded = LoadedSelection::new();
     let reply_dir = selection.root.join(".cmake/api/v1/reply");
     let mut index_files: Vec<_> = match fs::read_dir(&reply_dir) {
         Ok(entries) => entries
@@ -187,26 +192,26 @@ pub fn inspect(
             .filter(|n| n.to_string_lossy().ends_with(".json"))
             .collect(),
         Err(_) => {
-            gaps.push(Gap::new(
+            loaded.gaps.push(Gap::new(
                 "no_file_api_reply",
                 format!("no CMake File API reply found in {}", reply_dir.display()),
                 query_hint(&selection.root),
             ));
-            return Ok(inventory);
+            return Ok(loaded);
         }
     };
     index_files.sort();
     let Some(index_name) = index_files.last() else {
-        gaps.push(Gap::new(
+        loaded.gaps.push(Gap::new(
             "no_file_api_reply",
             format!("no CMake File API index in {}", reply_dir.display()),
             query_hint(&selection.root),
         ));
-        return Ok(inventory);
+        return Ok(loaded);
     };
     let index_path = reply_dir.join(index_name);
     let Ok(index): Result<IndexReply, ()> = read_json(&index_path) else {
-        gaps.push(Gap::new(
+        loaded.gaps.push(Gap::new(
             "malformed_reply",
             format!("File API index {} is not valid JSON", index_path.display()),
             format!(
@@ -214,10 +219,10 @@ pub fn inspect(
                 reply_dir.display()
             ),
         ));
-        return Ok(inventory);
+        return Ok(loaded);
     };
     let Some(codemodel_ref) = index.reply.codemodel.and_then(|r| r.json_file) else {
-        gaps.push(Gap::new(
+        loaded.gaps.push(Gap::new(
             "incomplete_reply",
             format!(
                 "File API index {} does not reference codemodel-v2",
@@ -225,11 +230,11 @@ pub fn inspect(
             ),
             query_hint(&selection.root),
         ));
-        return Ok(inventory);
+        return Ok(loaded);
     };
     let codemodel_path = reply_dir.join(&codemodel_ref);
     let Ok(codemodel): Result<Codemodel, ()> = read_json(&codemodel_path) else {
-        gaps.push(Gap::new(
+        loaded.gaps.push(Gap::new(
             "malformed_reply",
             format!(
                 "codemodel reply {} is not valid JSON",
@@ -240,7 +245,7 @@ pub fn inspect(
                 reply_dir.display()
             ),
         ));
-        return Ok(inventory);
+        return Ok(loaded);
     };
 
     let configurations = codemodel.configurations;
@@ -267,14 +272,15 @@ pub fn inspect(
             ));
         }
     };
-    inventory.configuration = Some(selected.name.clone());
+    loaded.configuration = Some(selected.name.clone());
 
     // Read every referenced target reply; never scan the reply directory for
     // stale target files.
     let mut build_targets: BTreeMap<String, (String, Vec<PathBuf>)> = BTreeMap::new();
     for target in &selected.targets {
+        loaded.build_target_names.insert(target.name.clone());
         let Some(json_file) = &target.json_file else {
-            gaps.push(Gap::new(
+            loaded.gaps.push(Gap::new(
                 "incomplete_reply",
                 format!(
                     "target '{}' in configuration '{}' has no referenced target reply",
@@ -289,7 +295,7 @@ pub fn inspect(
         };
         let target_path = reply_dir.join(json_file);
         let Ok(reply): Result<TargetReply, ()> = read_json(&target_path) else {
-            gaps.push(Gap::new(
+            loaded.gaps.push(Gap::new(
                 "missing_target_reply",
                 format!(
                     "referenced target reply {} for '{}' is missing or malformed",
@@ -326,10 +332,9 @@ pub fn inspect(
 
     // Match canonical DOT names against build target names.
     let dot_names: BTreeSet<&str> = graph.target_names().collect();
-    let mut artifact_owners: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for name in &dot_names {
         let Some((kind, artifacts)) = build_targets.get(*name) else {
-            gaps.push(Gap::new(
+            loaded.gaps.push(Gap::new(
                 "unmatched_dot_target",
                 format!("DOT target '{name}' has no target in configuration '{}'", selected.name),
                 "export the graph with cmake --graphviz from the same configuration, or select the configuration that builds this target",
@@ -348,12 +353,12 @@ pub fn inspect(
                     let state = artifact_state(path);
                     match state {
                         "present" => {}
-                        "missing" => gaps.push(Gap::new(
+                        "missing" => loaded.gaps.push(Gap::new(
                             "missing_artifact",
                             format!("expected artifact {} for target '{name}' is missing", path.display()),
                             format!("compile the target (cmake --build {}) before trusting binary evidence", selection.root.display()),
                         )),
-                        _ => gaps.push(Gap::new(
+                        _ => loaded.gaps.push(Gap::new(
                             "unreadable_artifact",
                             format!("artifact {} for target '{name}' is not readable", path.display()),
                             "check file permissions on the artifact",
@@ -363,7 +368,8 @@ pub fn inspect(
                         path: path.clone(),
                         state,
                     });
-                    artifact_owners
+                    loaded
+                        .artifact_owners
                         .entry(path.clone())
                         .or_default()
                         .push((*name).to_owned());
@@ -374,31 +380,68 @@ pub fn inspect(
                 }
             }
             other => {
-                gaps.push(Gap::new(
+                loaded.gaps.push(Gap::new(
                     "unsupported_kind",
                     format!("target '{name}' has unsupported build kind '{other}'"),
                     "only static, shared and module libraries and executables provide linkable artifacts",
                 ));
+                // Keep any paths reported by the File API so later evidence
+                // collectors can still inspect supported standalone objects.
+                let states = artifacts
+                    .iter()
+                    .map(|path| ArtifactState {
+                        path: path.clone(),
+                        state: artifact_state(path),
+                    })
+                    .collect();
                 TargetCoverage {
                     build_kind: kind.clone(),
-                    artifacts: Vec::new(),
+                    artifacts: states,
                 }
             }
         };
-        inventory.targets.insert((*name).to_owned(), coverage);
+        loaded.targets.insert((*name).to_owned(), coverage);
     }
-    for name in build_targets.keys() {
+    loaded.gaps.sort();
+    Ok(loaded)
+}
+
+/// Inspect artifact coverage for the DOT graph against an existing build.
+///
+/// `selection` is None for a DOT-only query: the result marks binary evidence
+/// `not_requested` and stays free of missing-binary warnings. Selection errors
+/// (unknown or ambiguous configuration) are returned as `Err` for exit 2.
+pub fn inspect(
+    graph: &Graph,
+    selection: Option<&BuildSelection>,
+) -> Result<BuildInventory, String> {
+    let mut inventory = BuildInventory {
+        scope: Scope {
+            dot: "requested",
+            binary: "not_requested",
+        },
+        configuration: None,
+        targets: BTreeMap::new(),
+        gaps: Vec::new(),
+    };
+    let Some(selection) = selection else {
+        return Ok(inventory);
+    };
+    inventory.scope.binary = "requested";
+    let mut loaded = load_selection(graph, selection)?;
+    let dot_names: BTreeSet<&str> = graph.target_names().collect();
+    for name in &loaded.build_target_names {
         if !dot_names.contains(name.as_str()) {
-            gaps.push(Gap::new(
+            inventory.gaps.push(Gap::new(
                 "unmatched_build_target",
                 format!("build target '{name}' is not present in the DOT export"),
                 "export the graph with cmake --graphviz from the same configuration",
             ));
         }
     }
-    for (path, owners) in &artifact_owners {
+    for (path, owners) in &loaded.artifact_owners {
         if owners.len() > 1 {
-            gaps.push(Gap::new(
+            inventory.gaps.push(Gap::new(
                 "ambiguous_mapping",
                 format!(
                     "artifact {} is produced by multiple targets ({})",
@@ -409,6 +452,9 @@ pub fn inspect(
             ));
         }
     }
-    gaps.sort();
+    inventory.configuration = loaded.configuration.take();
+    inventory.targets = std::mem::take(&mut loaded.targets);
+    inventory.gaps.append(&mut loaded.gaps);
+    inventory.gaps.sort();
     Ok(inventory)
 }

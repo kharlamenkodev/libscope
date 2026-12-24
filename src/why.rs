@@ -1,8 +1,13 @@
 //! Explain the declared dependency between two canonical targets.
 //!
-//! The explanation uses only the CMake DOT export. It never inspects a build
-//! tree, never writes files and never claims a link is safe to remove.
+//! The relationship and scopes come only from the CMake DOT export. When a
+//! build selection is supplied, binary symbol observations are attached as
+//! separate evidence measured on that selected build; they never modify the
+//! declared path and never claim a candidate provider was selected by the
+//! final linker.
 use crate::Graph;
+use crate::build::BuildSelection;
+use crate::symbols;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +24,9 @@ pub struct Explanation {
     pub path: Option<Vec<String>>,
     /// Number of declared hops, or null when unreachable.
     pub hops: Option<usize>,
+    /// Member-level binary observations measured on the selected build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<symbols::SymbolEvidence>,
 }
 
 /// Declared scopes recorded for one hop of the path.
@@ -32,6 +40,17 @@ pub struct HopScopes {
 impl Graph {
     /// Explain the declared relationship from `from` to `to`.
     pub fn explain(&self, from: &str, to: &str) -> Result<Explanation, String> {
+        self.explain_with_build(from, to, None)
+    }
+
+    /// Explain the declared relationship and optionally attach binary symbol
+    /// observations from an existing selected build.
+    pub fn explain_with_build(
+        &self,
+        from: &str,
+        to: &str,
+        selection: Option<&BuildSelection>,
+    ) -> Result<Explanation, String> {
         let path: Option<Vec<String>> = self
             .index()
             .path(from, to)?
@@ -46,6 +65,9 @@ impl Graph {
             Some(path) => self.hop_scopes(path),
             None => Vec::new(),
         };
+        let symbols = selection
+            .map(|selection| symbols::collect(self, selection, from))
+            .transpose()?;
         Ok(Explanation {
             from: from.to_owned(),
             to: to.to_owned(),
@@ -53,6 +75,7 @@ impl Graph {
             scopes,
             path,
             hops,
+            symbols,
         })
     }
 

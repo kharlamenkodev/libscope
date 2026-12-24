@@ -82,7 +82,16 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
             reverse,
             transitive,
         } => json!({"targets":graph.index().dependencies(&target,reverse,transitive)?}),
-        Command::Why { from, to } => json!(graph.explain(&from, &to)?),
+        Command::Why { from, to } => {
+            let selection = cli
+                .build_dir
+                .as_ref()
+                .map(|root| libscope::build::BuildSelection {
+                    root: root.clone(),
+                    config: cli.config.clone(),
+                });
+            json!(graph.explain_with_build(&from, &to, selection.as_ref())?)
+        }
         Command::Doctor => {
             let selection = cli
                 .build_dir

@@ -14,6 +14,7 @@ libscope -i tests/targets.dot cycles
 libscope -i tests/targets.dot path client logging
 libscope -i tests/targets.dot why config parser
 libscope -i tests/targets.dot doctor
+libscope -i build/targets.dot --build-dir build why config parser
 libscope -i tests/targets.dot deps parser --reverse --transitive
 libscope -i tests/targets.dot --without config parser cycles --fail
 libscope -i tests/targets.dot report demo-report.html
@@ -46,7 +47,7 @@ build/demo
 libscope -i build/demo/targets.dot cycles --fail
 ```
 
-`cycles --fail` exits 1 on the original graph and 0 on the repaired one.
+`cycles --fail` exits 1 on the original graph and 0 on the repaired one. The smoke test also asks `why config parser` with the build directory: the original build identifies `_Z5parsev` / `parse()` in `reload.cpp.o` of `libconfig.a`, provided by `parser.cpp.o` of `libparser.a`; in the repaired build that reference has moved with `reload.cpp.o` into `libclient.a`.
 
 ## Use your own project
 
@@ -79,13 +80,15 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | cycles [--fail] | cycles with sorted members, count of distinct internal connections and one concrete closed path per group |
 | deps NAME [--reverse] [--transitive] | sorted targets, optionally consumers or all reachable targets excluding the start |
 | path FROM TO | shortest nonempty path or null if unreachable |
-| why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links only |
+| why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps |
 | doctor | scope, selected configuration, per-target artifact states and sorted evidence gaps |
 | report FILE | path to a newly created HTML file, existing files are protected |
 
 Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
 
-why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. The command reads only the DOT export: it needs no build tree, writes no files, and never reports a link as safe to remove. Evidence fields such as referencing archive members are reserved for a later release.
+why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. Without --build-dir the command reads only the DOT export, writes no files, and never reports a link as safe to remove.
+
+With --build-dir, why also scans the selected build's static archives and standalone ELF relocatable objects once per invocation. The `symbols` field is separate from the declared fields and is marked `measured_on_selected_build`, including when --without changes the declared path. Each reference contains its lossless raw identity, a readable demangled name when possible, the referring archive member, and every exact-byte candidate provider. A provider is only a candidate visible in the selected artifacts; archive evidence cannot prove which definition the final linker selected. Missing requested artifacts remain coverage gaps. Present artifacts that are not eligible for member-level scanning are listed under `unsupported_artifacts`; corrupt or unreadable requested artifacts fail with exit 2 instead of returning confident empty evidence.
 
 doctor reports which evidence was requested and what a selected build actually provides. Pass --build-dir before the subcommand to inspect an existing CMake build directory and --config NAME to select one configuration; a build with several configurations rejects an omitted selection with exit 2, as does an unknown name. Without --build-dir the binary scope is reported `not_requested` and the result carries no missing-binary warnings. Libscope never runs CMake and never modifies the build tree.
 
@@ -118,6 +121,7 @@ doctor maps canonical DOT target names to the referenced codemodel target replie
 
 - src/cmake.rs imports the default CMake DOT dialect using regex. General DOT and custom node syntax are outside the contract.
 - src/build.rs selects a configuration from CMake File API replies and reports artifact coverage as typed gaps. It reads an existing build only and invents no artifact paths.
+- src/symbols.rs reads static archives and standalone ELF relocatable objects through the object crate, matches exact symbol bytes before demangling, and reports referring members plus candidate providers. Shared libraries, executables, thin archives, malformed archives and malformed objects are explicit failures or unsupported evidence rather than proof of absence.
 - src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
 - src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
 - The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.

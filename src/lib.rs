@@ -1,6 +1,7 @@
 //! Deterministic queries over a configured CMake target graph.
 pub mod build;
 pub mod cmake;
+pub mod symbols;
 pub mod why;
 use petgraph::{Direction, algo::kosaraju_scc, graphmap::DiGraphMap};
 use serde::Serialize;

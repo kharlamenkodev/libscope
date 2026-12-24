@@ -50,11 +50,46 @@ for variant in OFF ON; do
     echo "$("$cli" -i "$b/targets.dot" graph)" | jq -e \
       '.data.edges | any(. == ["config", "parser", "PRIVATE"])' > /dev/null \
       || { echo "original graph is missing config -> parser" >&2; exit 1; }
+
+    why_original=$("$cli" -i "$b/targets.dot" --build-dir "$b" why config parser)
+    echo "$why_original" | jq -e '
+      .data.relationship == "direct" and
+      ([.data.symbols.references[]
+        | select(
+            .symbol.raw == "_Z5parsev" and
+            .symbol.readable == "parse()" and
+            .referring.member == "reload.cpp.o" and
+            .referring.target == "config" and
+            ([.providers[]
+              | select(.target == "parser" and .member == "parser.cpp.o")
+            ] | length) == 1
+        )] | length) == 1
+    ' > /dev/null || { echo "unexpected original why evidence: $why_original" >&2; exit 1; }
   else
     "$cli" -i "$b/targets.dot" cycles --fail > /dev/null
     echo "$("$cli" -i "$b/targets.dot" graph)" | jq -e \
       '.data.edges | all(. != ["config", "parser", "PRIVATE"])' > /dev/null \
       || { echo "repaired graph still has config -> parser" >&2; exit 1; }
+
+    why_config=$("$cli" -i "$b/targets.dot" --build-dir "$b" why config parser)
+    echo "$why_config" | jq -e '
+      .data.relationship == "unreachable" and
+      .data.symbols.references == []
+    ' > /dev/null || { echo "unexpected repaired config evidence: $why_config" >&2; exit 1; }
+
+    why_client=$("$cli" -i "$b/targets.dot" --build-dir "$b" why client parser)
+    echo "$why_client" | jq -e '
+      .data.relationship == "direct" and
+      ([.data.symbols.references[]
+        | select(
+            .symbol.raw == "_Z5parsev" and
+            .referring.member == "reload.cpp.o" and
+            .referring.target == "client" and
+            ([.providers[]
+              | select(.target == "parser" and .member == "parser.cpp.o")
+            ] | length) == 1
+        )] | length) == 1
+    ' > /dev/null || { echo "unexpected repaired client evidence: $why_client" >&2; exit 1; }
   fi
 done
 

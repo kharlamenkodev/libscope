@@ -3,10 +3,10 @@
 //! temporary directories; nothing runs CMake here.
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod common;
-use common::cli_with_input;
+use common::{cli_with_input, temp_dir, write_reply};
 
 const DOT: &str = concat!(
     "\"node0\" [ label = \"client\", shape = octagon ];\n",
@@ -15,63 +15,11 @@ const DOT: &str = concat!(
     "\"node0\" -> \"node1\"\n"
 );
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("libscope-doctor-{}-{}", std::process::id(), tag));
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn write_dot(tag: &str) -> PathBuf {
     let dir = temp_dir(tag);
     let dot = dir.join("targets.dot");
     fs::write(&dot, DOT).unwrap();
     dot
-}
-
-type TargetSpec<'a> = (&'a str, &'a str, &'a [&'a str]);
-
-/// Write a minimal File API reply tree: one index, one codemodel referencing
-/// per-target replies. `configs` is (config name, [(target name, cmake type,
-/// [artifact paths])]).
-fn write_reply(root: &Path, configs: &[(&str, &[TargetSpec<'_>])]) {
-    let reply = root.join(".cmake/api/v1/reply");
-    fs::create_dir_all(&reply).unwrap();
-    let mut codemodel_targets = Vec::new();
-    for (config, targets) in configs {
-        let entries: Vec<String> = targets
-            .iter()
-            .map(|(name, kind, artifacts)| {
-                let target_file = format!("target-{config}-{name}.json");
-                let artifacts: Vec<String> = artifacts
-                    .iter()
-                    .map(|p| format!(r#"{{"path":"{p}"}}"#))
-                    .collect();
-                fs::write(
-                    reply.join(&target_file),
-                    format!(
-                        r#"{{"name":"{name}","type":"{kind}","artifacts":[{}]}}"#,
-                        artifacts.join(",")
-                    ),
-                )
-                .unwrap();
-                format!(r#"{{"name":"{name}","jsonFile":"{target_file}"}}"#)
-            })
-            .collect();
-        codemodel_targets.push(format!(
-            r#"{{"name":"{config}","targets":[{}]}}"#,
-            entries.join(",")
-        ));
-    }
-    fs::write(
-        reply.join("codemodel-v2.json"),
-        format!(r#"{{"configurations":[{}]}}"#, codemodel_targets.join(",")),
-    )
-    .unwrap();
-    fs::write(
-        reply.join("index-1.json"),
-        r#"{"reply":{"codemodel-v2":{"jsonFile":"codemodel-v2.json"}}}"#,
-    )
-    .unwrap();
 }
 
 fn codes(result: &Value) -> Vec<&str> {
