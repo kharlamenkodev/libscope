@@ -50,8 +50,9 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
     let input =
         fs::read_to_string(&cli.input).map_err(|e| format!("{}: {e}", cli.input.display()))?;
     let mut graph = libscope::cmake::parse(&input)?;
-    for pair in cli.without.chunks_exact(2) {
-        graph.without(&pair[0], &pair[1])?;
+    let (without, _) = cli.without.as_chunks::<2>();
+    for [from, to] in without {
+        graph.without(from, to)?;
     }
     let mut fail = false;
     let data = match cli.command {
@@ -81,7 +82,7 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
         }
     };
     Ok((
-        json!({"schema_version":1,"without":cli.without.chunks_exact(2).collect::<Vec<_>>(),"data":data}),
+        json!({"schema_version":1,"without":without,"data":data}),
         fail,
     ))
 }
