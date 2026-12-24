@@ -3,6 +3,43 @@
 Inspect CMake target dependencies from a terminal, coding agent, or CI job.
 One offline Rust binary reads the main CMake Graphviz export and produces versioned JSON or a searchable, self-contained HTML report.
 
+## Install or update
+
+Install or update without Rust or administrator privileges.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kharlamenkodev/libscope/main/install.sh | sh
+```
+
+From a checkout, run `sh install.sh`. The installer selects the latest stable
+GitHub release for Linux x86-64 (glibc), macOS Apple Silicon or macOS Intel.
+It verifies the archive against the release’s SHA-256 manifest and checks the
+binary version before replacing `~/.local/bin/libscope`. Run it again to update.
+It prints PATH instructions when needed and leaves shell startup files alone.
+
+For a release without a binary for your machine, build from the matching GitHub
+tag with Rust, Cargo and your platform’s build tools. On macOS, install the Xcode
+Command Line Tools. The source option is explicit so a checksum failure always
+stops a binary install.
+
+```sh
+LIBSCOPE_FROM_SOURCE=1 sh install.sh
+```
+
+Set `LIBSCOPE_VERSION` to pin a tag and `LIBSCOPE_INSTALL_DIR` to choose an
+absolute directory. Both options work with either installation method.
+
+```sh
+LIBSCOPE_VERSION=v0.3.0 LIBSCOPE_INSTALL_DIR="$HOME/bin" sh install.sh
+"$HOME/bin/libscope" --version
+```
+
+The installer uses curl, tar and either sha256sum or shasum. Run
+`sh tests/install.sh` for offline tests. The Installer workflow packages and
+smoke-tests native binaries on all three platforms. When publishing a release,
+attach the three archives and combine their checksum entries into one
+`SHA256SUMS` file.
+
 ## Try it
 
 Use stable Rust with edition 2024 support. The included fixture needs no C++ compiler.
