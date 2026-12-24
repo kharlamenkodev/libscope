@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Libscope · CMake dependencies</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#182d39;font:15px/1.5 system-ui}
+header{background:#102e39;color:white;padding:20px 4%;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+strong{font-size:21px}header span{color:#bde2da}main{display:grid;grid-template-columns: minmax(255px,27%) 1fr;gap:24px;padding:24px 4%}
+article,aside{min-width:0}section,aside{background:white;border:1px solid #dce3e6;border-radius:12px;padding:18px;margin-bottom:16px}
+aside{position:sticky;top:15px;align-self:start}#list{max-height:65vh;overflow:auto}button,input,select{font:inherit;border:1px solid #cedade;border-radius:6px;padding:7px;background:white;color:inherit;max-width:100%}
+button{color:#00675e;cursor:pointer;overflow-wrap:anywhere;text-align:left}button:hover,button.active{background:#e2f5ef}
+#list button,input,select{width:100%;margin-bottom:6px}#list button{border:0}h1,h2,p{margin:0 0 12px;overflow-wrap:anywhere}h2{font-size:16px}
+small,.hint{color:#526a74}small{display:block}.path{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0}
+.row{display:grid;grid-template-columns:1fr 90px 1fr auto;align-items:center;gap:8px;padding:7px 0;border-top:1px solid #edf1f3}
+.row button{border:0}.warn{color:#a34226}.cols{display:grid;grid-template-columns:1fr 1fr;gap:15px}.cols div{min-width:0}
+@media(max-width:750px){main,.cols{display:block}aside{position:static}#list{max-height:25vh}.row{grid-template-columns:1fr 75px 1fr}.row button:last-child{grid-column:1/-1}}
+</style>
+<header><strong>Libscope</strong><span id="counts"></span></header>
+<main><aside><select id="mode" aria-label="View"><option>Cyclic groups</option><option>All targets</option><option>All links</option></select>
+<input type="search" id="search" placeholder="Filter by target or alias" aria-label="Filter by target or alias"><div id="list"></div></aside>
+<article id="detail"></article></main>
+<script type="application/json" id="graph-data">/*DATA*/</script>
+<script>
+const {nodes,edges,cycles}=JSON.parse(document.getElementById("graph-data").textContent);
+const $=id=>document.getElementById(id), detail=$('detail'), mode=$('mode'), list=$('list'), search=$('search');
+const names=Object.keys(nodes).sort(), outgoing=new Map(), incoming=new Map(), group=new Map();
+for(const n of names){outgoing.set(n,[]);incoming.set(n,[])}
+for(const e of edges){outgoing.get(e[0]).push(e);incoming.get(e[1]).push(e)}
+cycles.forEach((g,i)=>g.members.forEach(n=>group.set(n,i)));
+$('counts').textContent=names.length+' targets   ·   '+edges.length+' direct links   ·   '+cycles.length+' cyclic groups   ·   '+group.size+' targets in cycles';
+function add(p,tag,text='',cls=''){const e=document.createElement(tag);e.className=cls;e.textContent=text;p.append(e);return e}
+function btn(p,t,f){const b=add(p,'button',t);b.onclick=f;return b}
+function target(p,n){return btn(p,n,()=>show(n))}
+function path(p,arr){const box=add(p,'div','','path');arr.forEach((n,i)=>{if(i)add(box,'span','→');target(box,n)})}
+function pages(p,items,render){
+ let i=0;
+ function next(){const end=Math.min(i+100,items.length);while(i<end)render(items[i++]);
+ if(i<items.length){const b=btn(p,'Show more ('+(items.length-i)+' left)',()=>{b.remove();next()})}}
+ next()
+}
+function reach(start,map,index,skip){
+ const seen=new Set([start]),q=[start];
+ for(const v of q)for(const e of map.get(v)){
+ if(skip && e[0]===skip[0] && e[1]===skip[1])continue;
+ if(!seen.has(e[index])){seen.add(e[index]);q.push(e[index])}}
+ return seen
+}
+function rows(p,items){
+ pages(p,items,e=>{
+ const [a,b,s]=e,r=add(p,'div','','row');target(r,a);add(r,'small',s+' →');target(r,b);
+ if(group.has(a)&&group.get(a)===group.get(b)){
+ const test=btn(r,'Test removal',()=>{
+ const f=reach(a,outgoing,1,e),back=reach(a,incoming,0,e);
+ const left=cycles[group.get(a)].members.filter(n=>f.has(n)&&back.has(n)).length;
+ test.textContent=f.has(b)&&a!==b?'Alternate path remains':'Group splits';
+ if(a===b)test.textContent='Self-link removed';
+ add(p,'p','Without '+a+' → '+b+', '+(left-1)+' other targets remain mutually reachable with '+a+'. Other cycles may remain.','hint').scrollIntoView({block:'nearest'});
+ test.disabled=true
+ });test.className='warn'}
+ })
+}
+function show(n){
+ detail.replaceChildren();const head=add(detail,'section');add(head,'h1',n);add(head,'p',nodes[n].join(' '),'hint');
+ if(group.has(n))btn(head,'Open cyclic group '+(group.get(n)+1),()=>cycle(group.get(n)));
+ const cols=add(detail,'div','','cols');
+ for(const [label,map,i] of [['Depends on',outgoing,1],['Used by',incoming,0]]){
+ const p=add(cols,'section'),links=map.get(n),all=reach(n,map,i);all.delete(n);
+ add(p,'h2',label+' · '+links.length+' direct links');
+ const d=add(p,'details');add(d,'summary',all.size+' reachable targets including indirect');
+ d.ontoggle=()=>{if(d.open&&d.childElementCount===1)pages(d,[...all].sort(),v=>target(add(d,'div'),v))};
+ pages(p,links,e=>{const box=add(p,'div','','path');target(box,e[i]);add(box,'small',e[2])})
+ }
+ window.scrollTo(0,0)
+}
+function cycle(i){
+ const g=cycles[i];detail.replaceChildren();const p=add(detail,'section');
+ add(p,'h1','Cyclic group '+(i+1));add(p,'p',g.members.length+' targets · '+g.links+' internal connections','warn');
+ add(p,'h2','One cycle');path(p,g.path);
+ add(p,'small','A → B means A depends on B. Select a target to explore both directions.');
+ const box=add(detail,'section');add(box,'h2','All internal links');
+ add(box,'p','Test removal ignores one directed connection in the original graph. Each test is independent. No files change.','hint');
+ rows(box,g.members.flatMap(n=>outgoing.get(n).filter(e=>group.get(e[1])===i)));
+ window.scrollTo(0,0)
+}
+function filter(){
+ list.replaceChildren();const q=search.value.toLowerCase(),match=n=>(n+' '+nodes[n][1]).toLowerCase().includes(q);
+ if(mode.selectedIndex===0){
+ const groups=cycles.map((g,i)=>i).filter(i=>cycles[i].members.some(match));
+ pages(list,groups,i=>{const g=cycles[i],b=btn(list,'Group '+(i+1)+' · '+g.members.length+' targets',()=>cycle(i));add(b,'small',g.members.slice(0,3).join(', ')+(g.members.length>3?' …':''))})
+ }else if(mode.selectedIndex===1){
+ pages(list,names.filter(match),n=>{const b=target(list,n);add(b,'small',nodes[n][0]+(group.has(n)?' · Group '+(group.get(n)+1):''))})
+ }else{
+ detail.replaceChildren();const box=add(detail,'section'),items=edges.filter(([a,b])=>match(a)||match(b));
+ add(box,'h2',items.length+' direct links');rows(box,items);add(list,'small','Filter matches either endpoint.')
+ }
+ if(!list.childElementCount)add(list,'small','No matches')
+}
+mode.onchange=()=>{search.value='';filter();if(mode.selectedIndex===1)show(names[0]);if(!mode.selectedIndex){if(cycles.length)cycle(0);else detail.textContent='No cycles found.'}};
+search.oninput=filter;
+if(!cycles.length)mode.selectedIndex=1;
+mode.onchange();
+</script></html>

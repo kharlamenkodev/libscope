@@ -1,0 +1,17 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: |
+          cmake -S example -B target/demo --graphviz="$PWD/target/demo/targets.dot"
+          cmake --build target/demo
+          cargo run --locked -- -i target/demo/targets.dot summary | jq -e '.data.cyclic_groups == 1'
+          cargo run --locked -- -i target/demo/targets.dot --without config parser cycles --fail

@@ -1,0 +1,70 @@
+# Libscope
+
+Inspect CMake target dependencies from a terminal, coding agent, or CI job.
+One offline Rust binary reads the main CMake Graphviz export and produces versioned JSON or a searchable, self-contained HTML report.
+
+## Try it
+
+Use stable Rust with edition 2024 support. The included fixture needs no C++ compiler.
+
+```sh
+cargo install --locked --path .
+libscope -i tests/targets.dot summary
+libscope -i tests/targets.dot cycles
+libscope -i tests/targets.dot path client logging
+libscope -i tests/targets.dot deps parser --reverse --transitive
+libscope -i tests/targets.dot --without config parser cycles --fail
+libscope -i tests/targets.dot report demo-report.html
+```
+
+The example has four targets. The cycle is config → parser → logging → config.
+Client depends on parser and sits outside the cycle. Removing config → parser in memory breaks the loop.
+In the source, moving reload() into client.cpp would let you remove that link. Validate callers, link the final application and run tests before accepting a real fix.
+
+## Use your own project
+
+From the source root, substitute your normal build directory and configuration options. CMake runs project configuration code, so use a trusted checkout. Libscope itself never invokes CMake.
+
+```sh
+cmake -S . -B build --graphviz="$PWD/build/targets.dot"
+libscope -i build/targets.dot summary
+libscope -i build/targets.dot graph > build/graph.json
+libscope -i build/targets.dot report build/dependencies.html
+```
+
+For large projects, merge these options into build/CMakeGraphVizOptions.cmake before export. They suppress the extra per-target files.
+
+```cmake
+set(GRAPHVIZ_GENERATE_PER_TARGET FALSE)
+set(GRAPHVIZ_GENERATE_DEPENDERS FALSE)
+```
+
+Check for filters in that file and the source directory. Use the default node format. Export each relevant preset and platform separately. Scope follows the edge styles in the CMake export. A → B means A depends on B.
+
+## Agent contract
+
+Start with summary and request only the relevant subgraph or path. Pass global flags before the command. Use canonical target names from graph. No interactive prompts, background services, or network calls.
+
+| Command | Result under data |
+| --- | --- |
+| summary | targets, links, cyclic_groups, cyclic_targets |
+| graph | nodes keyed by name with [kind, aliases], edges as [from, to, scope] |
+| cycles [--fail] | cycles with sorted members, count of distinct internal connections and one concrete closed path per group |
+| deps NAME [--reverse] [--transitive] | sorted targets, optionally consumers or all reachable targets excluding the start |
+| path FROM TO | shortest nonempty path or null if unreachable |
+| report FILE | path to a newly created HTML file, existing files are protected |
+
+Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
+
+```json
+{"schema_version":1,"without":[],"data":{"cyclic_groups":1,"cyclic_targets":3,"links":4,"targets":4}}
+```
+
+## Design and limits
+
+- src/cmake.rs imports the default CMake DOT dialect using regex. General DOT and custom node syntax are outside the contract.
+- src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
+- src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
+- The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.
+
+Run cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings and cargo test --locked before contributing.
