@@ -49,6 +49,24 @@ libscope -i build/demo/targets.dot cycles --fail
 
 `cycles --fail` exits 1 on the original graph and 0 on the repaired one. The smoke test also asks `why config parser` with the build directory: the original build identifies `_Z5parsev` / `parse()` in `reload.cpp.o` of `libconfig.a`, provided by `parser.cpp.o` of `libparser.a`; in the repaired build that reference has moved with `reload.cpp.o` into `libclient.a`.
 
+## Prove a repair end to end
+
+`tests/repair.sh` is one reproducible walkthrough from finding a cycle to proving the repaired executable still works. It builds both variants in disposable directories and runs only the built CLI against the real CMake outputs; each stage echoes its name and a failure prints the captured CLI JSON. Run it from the repository root:
+
+```sh
+bash tests/repair.sh
+```
+
+The annotated sequence it performs:
+
+1. **Runtime oracle.** Build the original and repaired demos, run both executables and require `log_calls=2`. This is the independent ground truth no graph query can replace.
+2. **Investigate.** On the original build, `doctor` must report full coverage (no `missing_artifact`), `why config parser` must trace `_Z5parsev` (`parse()`) from `reload.cpp.o` in `libconfig.a` to `parser.cpp.o` in `libparser.a`, and `cycles --fail` must exit 1 with exactly the group `config, logging, parser`.
+3. **Simulate.** `libscope -i targets.dot --without config parser cycles --fail` predicts a cycle-free graph and exits 0. The input DOT is never modified: a fresh `cycles --fail` on it must still exit 1 and the declared edge must remain. Simulation predicts; it never proves.
+4. **Rebuild independently.** The repaired build is ground truth #2: its graph has no `config → parser` edge and no cycle, the simulated edge set equals the rebuilt one, `why config parser` is now `unreachable`, and the reference followed `reload.cpp.o` into `libclient.a` (checked with `nm -A -g` against the archives).
+5. **Negative control.** A disposable copy of the build with `libparser.a` deleted must make `doctor` report `missing_artifact` and `why` report `coverage: "partial"` while keeping `relationship: "direct"` and the declared scopes. Missing evidence must never be presented as proof a link is unnecessary — if the walkthrough ever observed a confident zero here, it fails. The user's build products are never touched.
+
+The same gate statuses and the negative control are also covered by `cargo test --locked --test repair` with local fixtures, so `cargo test` alone still catches regressions in the gate contract without a C++ toolchain.
+
 ## Use your own project
 
 From the source root, substitute your normal build directory and configuration options. CMake runs project configuration code, so use a trusted checkout. Libscope itself never invokes CMake.

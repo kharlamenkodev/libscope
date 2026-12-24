@@ -16,3 +16,5 @@ jobs:
           cargo run --locked -- -i target/demo/targets.dot summary | jq -e '.data.cyclic_groups == 1'
           cargo run --locked -- -i target/demo/targets.dot --without config parser cycles --fail
       - run: bash tests/demo.sh
+      # The walkthrough echoes each stage and prints the captured JSON on failure.
+      - run: bash tests/repair.sh

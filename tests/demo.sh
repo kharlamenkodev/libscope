@@ -7,51 +7,53 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+
+libscope_stage "build CLI"
 cargo build --quiet --locked --manifest-path "$root/Cargo.toml"
 cli="$root/target/debug/libscope"
 
 for variant in OFF ON; do
-  b="$work/$variant"
-  mkdir -p "$b/.cmake/api/v1/query"
-  touch "$b/.cmake/api/v1/query/codemodel-v2"
-  cmake -S "$root/example" -B "$b" -DLIBSCOPE_REPAIRED="$variant" --graphviz="$b/targets.dot"
+  libscope_stage "configure and build demo variant $variant"
+  libscope_configure_variant "$work" "$variant"
 
   # Before compilation the requested archives are reported missing.
-  before=$("$cli" -i "$b/targets.dot" --build-dir "$b" doctor)
+  before=$("$cli" -i "$work/$variant/targets.dot" --build-dir "$work/$variant" doctor)
   echo "$before" | jq -e '
     .data.scope.binary == "requested" and
     ([.data.gaps[].code] | index("missing_artifact")) != null
-  ' > /dev/null || { echo "unexpected doctor result before build: $before" >&2; exit 1; }
+  ' > /dev/null || libscope_fail "unexpected doctor result before build: $before"
 
-  cmake --build "$b"
+  libscope_build_variant "$work" "$variant"
 
   # After compilation the same query finds the artifacts without any graph change.
-  after=$("$cli" -i "$b/targets.dot" --build-dir "$b" doctor)
+  after=$("$cli" -i "$work/$variant/targets.dot" --build-dir "$work/$variant" doctor)
   echo "$after" | jq -e '
     ([.data.gaps[].code] | index("missing_artifact")) == null and
     .data.targets.config.artifacts[0].state == "present"
-  ' > /dev/null || { echo "unexpected doctor result after build: $after" >&2; exit 1; }
-  [ "$before" != "$after" ] || { echo "doctor result did not track compilation" >&2; exit 1; }
+  ' > /dev/null || libscope_fail "unexpected doctor result after build: $after"
+  [ "$before" != "$after" ] || libscope_fail "doctor result did not track compilation"
 
-  out=$("$b/demo")
-  [ "$out" = "log_calls=2" ] || { echo "unexpected demo output: $out" >&2; exit 1; }
+  out=$("$work/$variant/demo")
+  [ "$out" = "log_calls=2" ] || libscope_fail "unexpected demo output: $out"
 
   if [ "$variant" = OFF ]; then
     set +e
-    cycles=$("$cli" -i "$b/targets.dot" cycles --fail)
+    cycles=$("$cli" -i "$work/$variant/targets.dot" cycles --fail)
     status=$?
     set -e
-    [ "$status" -eq 1 ] || { echo "expected exit 1, got $status" >&2; exit 1; }
+    [ "$status" -eq 1 ] || libscope_fail "expected exit 1, got $status"
     echo "$cycles" | jq -e '
       (.data.cycles | length) == 1 and
       (.data.cycles[0].members | sort) == ["config", "logging", "parser"]
-    ' > /dev/null || { echo "unexpected cycle result: $cycles" >&2; exit 1; }
+    ' > /dev/null || libscope_fail "unexpected cycle result: $cycles"
 
-    echo "$("$cli" -i "$b/targets.dot" graph)" | jq -e \
+    echo "$("$cli" -i "$work/$variant/targets.dot" graph)" | jq -e \
       '.data.edges | any(. == ["config", "parser", "PRIVATE"])' > /dev/null \
-      || { echo "original graph is missing config -> parser" >&2; exit 1; }
+      || libscope_fail "original graph is missing config -> parser"
 
-    why_original=$("$cli" -i "$b/targets.dot" --build-dir "$b" why config parser)
+    why_original=$("$cli" -i "$work/$variant/targets.dot" --build-dir "$work/$variant" why config parser)
     echo "$why_original" | jq -e '
       .data.relationship == "direct" and
       ([.data.symbols.references[]
@@ -64,20 +66,20 @@ for variant in OFF ON; do
               | select(.target == "parser" and .member == "parser.cpp.o")
             ] | length) == 1
         )] | length) == 1
-    ' > /dev/null || { echo "unexpected original why evidence: $why_original" >&2; exit 1; }
+    ' > /dev/null || libscope_fail "unexpected original why evidence: $why_original"
   else
-    "$cli" -i "$b/targets.dot" cycles --fail > /dev/null
-    echo "$("$cli" -i "$b/targets.dot" graph)" | jq -e \
+    "$cli" -i "$work/$variant/targets.dot" cycles --fail > /dev/null
+    echo "$("$cli" -i "$work/$variant/targets.dot" graph)" | jq -e \
       '.data.edges | all(. != ["config", "parser", "PRIVATE"])' > /dev/null \
-      || { echo "repaired graph still has config -> parser" >&2; exit 1; }
+      || libscope_fail "repaired graph still has config -> parser"
 
-    why_config=$("$cli" -i "$b/targets.dot" --build-dir "$b" why config parser)
+    why_config=$("$cli" -i "$work/$variant/targets.dot" --build-dir "$work/$variant" why config parser)
     echo "$why_config" | jq -e '
       .data.relationship == "unreachable" and
       .data.symbols.references == []
-    ' > /dev/null || { echo "unexpected repaired config evidence: $why_config" >&2; exit 1; }
+    ' > /dev/null || libscope_fail "unexpected repaired config evidence: $why_config"
 
-    why_client=$("$cli" -i "$b/targets.dot" --build-dir "$b" why client parser)
+    why_client=$("$cli" -i "$work/$variant/targets.dot" --build-dir "$work/$variant" why client parser)
     echo "$why_client" | jq -e '
       .data.relationship == "direct" and
       ([.data.symbols.references[]
@@ -89,7 +91,7 @@ for variant in OFF ON; do
               | select(.target == "parser" and .member == "parser.cpp.o")
             ] | length) == 1
         )] | length) == 1
-    ' > /dev/null || { echo "unexpected repaired client evidence: $why_client" >&2; exit 1; }
+    ' > /dev/null || libscope_fail "unexpected repaired client evidence: $why_client"
   fi
 done
 
