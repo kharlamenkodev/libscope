@@ -104,7 +104,7 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | impact NAME | direct and transitive consumer names, fan-in, fan-out, consumer count, scc_size, is_cyclic and cyclic_outgoing_links |
 | hotspots [--limit N] | targets ranked by descending unique fan-in plus fan-out, then name; N defaults to 20 and must be at least 1; returned and total counts are reported |
 | simulate FROM TO | from, to, removed_scopes, before group summary, after residual groups, cyclic targets before and after, largest remaining cyclic size and remaining cyclic links |
-| suggest TARGET | target, group summary, cyclic targets before, candidate total and ordered rows with per-row before/after counts, raw reductions and an evidence summary (see below) |
+| suggest TARGET [--max-evaluations N] [--limit K] | target, group summary, cyclic targets before, candidate totals (total_candidates, evaluated, returned), truncation flags, the canonical selection_order, and ordered rows with per-row before/after counts, raw reductions and an evidence summary (see below) |
 | why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps; with --depfiles, header prerequisite evidence |
 | doctor | scope, selected configuration, per-target artifact states, a header evidence summary and sorted evidence gaps |
 | report FILE [--target TARGET] | path to a newly created HTML file, existing files are protected; --target embeds the ranked removals and their evidence for the selected group |
@@ -117,7 +117,9 @@ hotspots ranks targets by descending unique fan-in plus fan-out, breaking ties b
 
 simulate FROM TO previews removing one declared connection that lies inside a cyclic group. before summarizes the original group (sorted members and distinct internal connections); after lists every residual cyclic group restricted to the original member set, sorted by size then members, with exact before/after cyclic target counts, the largest remaining cyclic group size (zero when no cycle remains) and the remaining cyclic links. Only the affected group is recomputed: a single internal removal can split a group but never merges separate groups, erases isolated nodes, or alters other groups, and the input DOT is never modified. removed_scopes lists every declared scope of the removed pair. A missing pair, an unknown target, or a pair that does not belong to a cyclic group exits 2 with an error JSON that points at --without FROM TO, which remains the way to remove arbitrary direct links before any command runs.
 
-suggest TARGET ranks the candidate removals inside the cyclic group containing one target, resolved by canonical target name. Every distinct internal directed pair of the group is enumerated once in canonical order and evaluated independently against the unmodified group; the input DOT is never changed. Rows carry compact before/after counts (cyclic_targets_before, cyclic_targets_after, largest_remaining_cyclic_size) plus the raw reductions freed (cyclic targets dropped) and shrink (largest cyclic group shrunk by). Ordering is descending freed, descending shrink, then ascending from and to, so equally useful candidates stay deterministic; candidates with no improvement are kept so every available choice is visible. A known acyclic target returns its singleton group with zero candidates and still exits 0; an unknown target exits 2.
+suggest TARGET ranks the candidate removals inside the cyclic group containing one target, resolved by canonical target name. Every distinct internal directed pair of the group is enumerated once in canonical order and evaluated independently against the unmodified group; the input DOT is never changed. Rows carry compact before/after counts (cyclic_targets_before, cyclic_targets_after, largest_remaining_cyclic_size) plus the raw reductions freed (cyclic targets dropped) and shrink (largest cyclic group shrunk by). Ordering is descending freed, descending shrink, then ascending from and to, so equally useful candidates stay deterministic; candidates with no improvement are kept so every available choice is visible. A known acyclic target returns its singleton group with zero candidates (every count zero, both truncation flags false) and still exits 0; an unknown target exits 2.
+
+The two budgets are independent. `--max-evaluations N` scores only the first N pairs of the canonical selection order — evaluation stops before the next pair is scored, even when `--limit` is small — and `--limit K` keeps only the best K rows after scoring and sorting. Omitting either leaves that side unlimited. The result reports total_candidates (distinct internal pairs of the selected group), evaluated, returned, evaluation_truncated (true when N stopped scoring early) and output_truncated (true when K dropped rows), plus selection_order, the evaluated pairs in canonical order, kept separate from the benefit ranking of rows. A truncated result is a partial sample of the prefix, never an exhaustive ranking; when evaluation_truncated is true the best pair of the group may be unscored. Both flags must be at least 1; zero, negative or non-numeric values are rejected with exit 2. With budgets at or above the group totals the rows equal the unbounded result exactly.
 
 The ranking is purely structural, computed on declared links alone: no candidate is advertised as safe to remove or as a globally optimal repair, and missing build or symbol evidence is never treated as a rank advantage. Rows are previews only — run simulate FROM TO on one pair to see its full residual cyclic groups, then confirm any real change with an actual rebuild and test run.
 
@@ -222,5 +224,15 @@ Generate a report with `libscope -i tests/targets.dot report review.html --targe
 - src/suggest.rs ranks candidate removals inside one cyclic group and joins observed symbol and header evidence per (from, to) row after sorting, collecting each requested source once per invocation. Ranking stays purely structural; zero, unknown and partial coverage stay distinguishable per row.
 - src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
 - The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.
+
+## Benchmarks
+
+`bash scripts/bench-suggest.sh [MAX_EVALUATIONS]` builds the release binary and
+times `suggest` on two deterministic generated fixtures: a 20,000-node chain
+(no cycles, zero candidates) and a dense 200-node directed group (39,800
+candidate pairs). It reports elapsed wall time and peak resident memory via
+`/usr/bin/time -v`. Recorded measurements live in [docs/benchmarks.md](docs/benchmarks.md);
+they describe one documented runner and are not universal runtime limits, so
+no timing threshold is asserted in CI.
 
 Run cargo fmt --check, cargo clippy --locked --all-targets -- -D warnings and cargo test --locked before contributing.

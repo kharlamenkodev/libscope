@@ -5,14 +5,14 @@
 use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 use serde::Serialize;
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 
 use crate::Graph;
 use crate::build::{BuildSelection, Gap};
 use crate::headers::{self, HeaderEvidence, Ownership};
 use crate::simulation::{GroupSummary, internal_links, residual_groups};
 use crate::symbols::{self, SymbolEvidence};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::path::Path;
 
 /// One evaluated removal candidate with compact before/after counts.
@@ -83,6 +83,62 @@ fn empty_evidence() -> RowEvidence {
     }
 }
 
+/// Total ranking key shared by the final row sort and the bounded retain
+/// during scoring: descending freed, descending shrink, ascending from,
+/// then ascending to. Because (from, to) pairs are distinct, the key is a
+/// total order: the best K rows of a scored prefix are a unique set.
+fn rank_key(row: &Candidate) -> (Reverse<usize>, Reverse<usize>, &str, &str) {
+    (
+        Reverse(row.freed),
+        Reverse(row.shrink),
+        row.from.as_str(),
+        row.to.as_str(),
+    )
+}
+
+/// Heap wrapper ordering candidates so a max-heap pops the *worst* ranked
+/// row: the greatest element under [`rank_key`]. Pushing every scored
+/// candidate into a heap capped at the result limit and popping on
+/// overflow retains exactly the best K rows of the full ranking, so
+/// scored-row memory stays bounded by the output budget.
+struct WorstFirst(Candidate);
+
+impl PartialEq for WorstFirst {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for WorstFirst {}
+impl PartialOrd for WorstFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for WorstFirst {
+    fn cmp(&self, other: &Self) -> Ordering {
+        rank_key(&self.0).cmp(&rank_key(&other.0))
+    }
+}
+
+/// One pair in canonical selection order, as evaluated before ranking.
+#[derive(Serialize)]
+pub struct SelectionPair {
+    pub from: String,
+    pub to: String,
+}
+
+/// Independent work and output budgets for one `suggest` invocation.
+///
+/// `max_evaluations` bounds how many candidate pairs are scored (the
+/// canonical prefix of the group's internal pairs); `limit` bounds how
+/// many ranked rows are returned after scoring and sorting. Omitting
+/// either leaves that side unlimited.
+#[derive(Default, Clone, Copy)]
+pub struct Limits {
+    pub max_evaluations: Option<usize>,
+    pub limit: Option<usize>,
+}
+
 /// Ranked suggestions for the cyclic group containing the target.
 #[derive(Serialize)]
 pub struct Suggestions {
@@ -91,11 +147,28 @@ pub struct Suggestions {
     /// internal connections).
     pub group: GroupSummary,
     pub cyclic_targets_before: usize,
-    /// Number of candidates evaluated and returned.
+    /// Number of ranked rows returned (rows.len()).
     pub total: usize,
+    /// Distinct internal directed pairs of the selected group, before
+    /// any budget is applied.
+    pub total_candidates: usize,
+    /// Pairs actually scored: the canonical prefix bounded by
+    /// max_evaluations.
+    pub evaluated: usize,
+    /// Rows retained after the result limit.
+    pub returned: usize,
+    /// True when max_evaluations stopped scoring before every pair.
+    pub evaluation_truncated: bool,
+    /// True when the result limit dropped rows after sorting.
+    pub output_truncated: bool,
+    /// The returned rows' pairs in canonical (from, to) selection order,
+    /// separate from the benefit ranking of rows. Its length always equals
+    /// `returned`, so the response size is bounded by the result limit.
+    pub selection_order: Vec<SelectionPair>,
     /// Ordered by descending freed, descending shrink, ascending from,
     /// then ascending to. Candidates with no structural improvement are
-    /// kept so the caller sees every available choice.
+    /// kept so the caller sees every available choice. Truncated to the
+    /// result limit when one is given.
     pub rows: Vec<Candidate>,
 }
 
@@ -207,6 +280,23 @@ pub fn candidates<'a>(graph: &'a Graph, target: &'a str) -> Result<Candidates<'a
 /// and return them sorted by descending cyclic-target reduction,
 /// descending largest-group reduction, ascending from, then ascending to.
 pub fn suggest(graph: &Graph, target: &str) -> Result<Suggestions, String> {
+    suggest_limited(graph, target, None)
+}
+
+/// Rank candidate removals like [`suggest`], bounded by independent work
+/// and output budgets. At most `limits.max_evaluations` pairs of the
+/// canonical prefix are scored — selection stops before the next pair is
+/// evaluated even when the result limit is tiny — and at most
+/// `limits.limit` ranked rows are returned. Both are reported, with
+/// truncation flags, so a partial ranking can never be mistaken for an
+/// exhaustive one. Scored rows are retained with a bounded heap of the
+/// result-limit size during evaluation, so memory stays bounded by the
+/// output budget rather than the evaluation budget.
+pub fn suggest_limited(
+    graph: &Graph,
+    target: &str,
+    limits: Option<&Limits>,
+) -> Result<Suggestions, String> {
     let mut candidates = candidates(graph, target)?;
     let group = GroupSummary {
         members: candidates.members().iter().map(|s| s.to_string()).collect(),
@@ -217,27 +307,65 @@ pub fn suggest(graph: &Graph, target: &str) -> Result<Suggestions, String> {
     } else {
         0
     };
-    let mut rows: Vec<Candidate> = candidates.by_ref().collect();
-    rows.sort_by(|a, b| {
-        (Reverse(a.freed), Reverse(a.shrink), &a.from, &a.to).cmp(&(
-            Reverse(b.freed),
-            Reverse(b.shrink),
-            &b.from,
-            &b.to,
-        ))
-    });
-    let total = rows.len();
+    let total_candidates = candidates.total_pairs();
+    let max_evaluations = limits
+        .and_then(|limits| limits.max_evaluations)
+        .unwrap_or(total_candidates);
+    let evaluated = total_candidates.min(max_evaluations);
+    let limit = limits.and_then(|limits| limits.limit).unwrap_or(evaluated);
+    let returned = evaluated.min(limit);
+    // Canonical selection position of every evaluated pair, used to
+    // re-sort the retained rows into selection order after ranking.
+    let position: BTreeMap<(&str, &str), usize> = candidates.pairs[..evaluated]
+        .iter()
+        .enumerate()
+        .map(|(index, pair)| (*pair, index))
+        .collect();
+    // Retain only the best `returned` scored rows during evaluation, so
+    // memory stays bounded by the result limit instead of the evaluation
+    // budget. The ranking key is a total order (from, to pairs are
+    // distinct), so the retained set is exactly the top-K of the full
+    // ranking, ties included.
+    let mut best: BinaryHeap<WorstFirst> = BinaryHeap::new();
+    for candidate in candidates.by_ref().take(evaluated) {
+        best.push(WorstFirst(candidate));
+        if best.len() > returned {
+            best.pop();
+        }
+    }
+    let mut rows: Vec<Candidate> = best.into_iter().map(|entry| entry.0).collect();
+    rows.sort_by(|a, b| rank_key(a).cmp(&rank_key(b)));
+    debug_assert_eq!(rows.len(), returned);
+    // Selection order covers only the returned rows, so the response size
+    // stays bounded by the result limit; the evaluated-prefix length
+    // remains reported via `evaluated` and `evaluation_truncated`.
+    let mut selection_rows: Vec<&Candidate> = rows.iter().collect();
+    selection_rows.sort_by_key(|row| position[&(row.from.as_str(), row.to.as_str())]);
+    let selection_order: Vec<SelectionPair> = selection_rows
+        .into_iter()
+        .map(|row| SelectionPair {
+            from: row.from.clone(),
+            to: row.to.clone(),
+        })
+        .collect();
     Ok(Suggestions {
         target: target.to_owned(),
         group,
         cyclic_targets_before,
-        total,
+        total: rows.len(),
+        total_candidates,
+        evaluated,
+        returned,
+        evaluation_truncated: evaluated < total_candidates,
+        output_truncated: returned < evaluated,
+        selection_order,
         rows,
     })
 }
 
-/// Rank candidates exactly like [`suggest`], then join observed evidence
-/// per (from, to) row. Each requested source is collected once per
+/// Rank candidates exactly like [`suggest_limited`], then join observed
+/// evidence per (from, to) row of the returned subset only, so evidence
+/// collection honours the output budget. Each requested source is collected once per
 /// invocation: binary scans run once per distinct referring target and
 /// header prerequisites once for the whole group. Ranking is finished
 /// before the join, so evidence can never change the order or the scores.
@@ -250,8 +378,9 @@ pub fn suggest_with_evidence(
     target: &str,
     selection: Option<&BuildSelection>,
     depfiles: Option<&Path>,
+    limits: Option<&Limits>,
 ) -> Result<Suggestions, String> {
-    let mut result = suggest(graph, target)?;
+    let mut result = suggest_limited(graph, target, limits)?;
     let Some(selection) = selection else {
         return Ok(result);
     };

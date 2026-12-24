@@ -66,7 +66,17 @@ enum Command {
     /// Preview removing one connection inside a cyclic group
     Simulate { from: String, to: String },
     /// Rank candidate removals inside the cyclic group of a target
-    Suggest { target: String },
+    Suggest {
+        target: String,
+        /// Maximum number of candidate pairs to evaluate, as the canonical
+        /// prefix of the group (must be at least 1; unlimited when omitted)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+        max_evaluations: Option<u64>,
+        /// Maximum number of ranked rows to return after scoring and
+        /// sorting (must be at least 1; unlimited when omitted)
+        #[arg(long, value_name = "K", value_parser = clap::value_parser!(u64).range(1..))]
+        limit: Option<u64>,
+    },
     /// Write a self-contained offline HTML report to a new file
     Report {
         output: PathBuf,
@@ -138,7 +148,11 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
         Command::Simulate { from, to } => {
             json!(libscope::simulation::simulate(&graph, &from, &to)?)
         }
-        Command::Suggest { target } => {
+        Command::Suggest {
+            target,
+            max_evaluations,
+            limit,
+        } => {
             let selection = cli
                 .build_dir
                 .as_ref()
@@ -146,11 +160,18 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
                     root: root.clone(),
                     config: cli.config.clone(),
                 });
+            let limits = (max_evaluations.is_some() || limit.is_some()).then_some(
+                libscope::suggest::Limits {
+                    max_evaluations: max_evaluations.map(|n| n as usize),
+                    limit: limit.map(|k| k as usize),
+                },
+            );
             json!(libscope::suggest::suggest_with_evidence(
                 &graph,
                 &target,
                 selection.as_ref(),
-                cli.depfiles.as_deref()
+                cli.depfiles.as_deref(),
+                limits.as_ref(),
             )?)
         }
         Command::Report { output, target } => {
@@ -169,6 +190,7 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
                         target,
                         selection.as_ref(),
                         cli.depfiles.as_deref(),
+                        None,
                     )
                 })
                 .transpose()?;
