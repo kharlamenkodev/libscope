@@ -52,6 +52,14 @@ enum Command {
     Doctor,
     /// Find a shortest nonempty dependency path, or null
     Path { from: String, to: String },
+    /// Who depends on a target: direct and transitive consumers plus cycle facts
+    Impact { target: String },
+    /// Rank targets by unique fan-in plus fan-out, most connected first
+    Hotspots {
+        /// Maximum rows to report (default 20, must be at least 1)
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+    },
     /// Write a self-contained offline HTML report to a new file
     Report { output: PathBuf },
 }
@@ -103,6 +111,8 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
             json!(libscope::build::inspect(&graph, selection.as_ref())?)
         }
         Command::Path { from, to } => json!({"path":graph.index().path(&from,&to)?}),
+        Command::Impact { target } => json!(graph.index().impact(&target)?),
+        Command::Hotspots { limit } => json!(graph.index().hotspots(limit as usize)),
         Command::Report { output } => {
             let html = graph.html();
             fs::File::create_new(&output)

@@ -17,6 +17,8 @@ libscope -i tests/targets.dot doctor
 libscope -i build/targets.dot --build-dir build why config parser
 libscope -i tests/targets.dot deps parser --reverse --transitive
 libscope -i tests/targets.dot --without config parser cycles --fail
+libscope -i tests/targets.dot impact parser
+libscope -i tests/targets.dot hotspots --limit 10
 libscope -i tests/targets.dot report demo-report.html
 ```
 
@@ -98,11 +100,17 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | cycles [--fail] | cycles with sorted members, count of distinct internal connections and one concrete closed path per group |
 | deps NAME [--reverse] [--transitive] | sorted targets, optionally consumers or all reachable targets excluding the start |
 | path FROM TO | shortest nonempty path or null if unreachable |
+| impact NAME | direct and transitive consumer names, fan-in, fan-out, consumer count, scc_size, is_cyclic and cyclic_outgoing_links |
+| hotspots [--limit N] | targets ranked by descending unique fan-in plus fan-out, then name; N defaults to 20 and must be at least 1; returned and total counts are reported |
 | why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps |
 | doctor | scope, selected configuration, per-target artifact states and sorted evidence gaps |
 | report FILE | path to a newly created HTML file, existing files are protected |
 
 Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
+
+impact reports who depends on one target, computed on the collapsed directed index where duplicate scopes of the same pair become a single connection. fan_in and fan_out count unique incoming and outgoing connections; an explicit self-link counts once in each direct direction. direct_consumers are the sorted immediate consumers and transitive_consumers all sorted reachable consumers, excluding the target itself even on cycles, so consumers are never double counted. scc_size is the size of the target's strongly connected component, is_cyclic is true for multi-target components and for singletons with a self-link, and cyclic_outgoing_links counts the target's own outgoing connections into its component (distinct from the total links inside the component).
+
+hotspots ranks targets by descending unique fan-in plus fan-out, breaking ties by canonical name. The requested number of rows is selected by that cheap ranking before expensive transitive consumer traversals run, so limiting work also bounds runtime. The selection order is: rank all targets by connectivity, take the first N, then compute transitive consumer counts only for those rows. Both commands read the DOT alone, respect --without, and report unknown targets with exit 2; a hotspots --limit below 1 is rejected with exit 2.
 
 why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. Without --build-dir the command reads only the DOT export, writes no files, and never reports a link as safe to remove.
 
@@ -147,7 +155,7 @@ doctor runs the same requested scan diagnostics as why for every present, scanna
 - src/cmake.rs imports the default CMake DOT dialect using regex. General DOT and custom node syntax are outside the contract.
 - src/build.rs selects a configuration from CMake File API replies and reports artifact coverage as typed gaps. It reads an existing build only and invents no artifact paths.
 - src/symbols.rs reads static archives and standalone ELF relocatable objects through the object crate, matches exact symbol bytes before demangling, and reports referring members plus candidate providers with binding strength, provider count and scan coverage as independent facts. Weak references, duplicate providers, unresolved symbols, thin archives, opaque LTO objects and unreadable members stay explicit; scan failures become typed gaps while valid siblings remain inspectable, never proof of absence.
-- src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
+- src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. src/metrics.rs computes impact and hotspot rankings on the collapsed directed index: one SCC membership map per invocation, unique neighbor counts, per-target cyclic outgoing links distinct from component link totals, and hotspots selected by connectivity before transitive traversals. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
 - src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
 - The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.
 
