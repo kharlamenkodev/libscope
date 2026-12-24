@@ -1,24 +1,8 @@
 use libscope::cmake::parse;
 use serde_json::{Value, json};
-use std::process::Command;
 
-fn cli_with_input(input: &str, args: &[&str], code: i32) -> Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_libscope"))
-        .args(["-i", input])
-        .args(args)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(code), "{out:?}");
-    let (data, empty) = if code == 2 {
-        (out.stderr, out.stdout)
-    } else {
-        (out.stdout, out.stderr)
-    };
-    assert!(empty.is_empty());
-    let result: Value = serde_json::from_slice(&data).unwrap();
-    assert_eq!(result["schema_version"], 1);
-    result
-}
+mod common;
+use common::cli_with_input;
 
 fn cli(args: &[&str], code: i32) -> Value {
     cli_with_input("tests/targets.dot", args, code)

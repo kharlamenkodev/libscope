@@ -1,4 +1,5 @@
 //! Deterministic queries over a configured CMake target graph.
+pub mod build;
 pub mod cmake;
 pub mod why;
 use petgraph::{Direction, algo::kosaraju_scc, graphmap::DiGraphMap};
@@ -37,6 +38,11 @@ impl Graph {
             graph.add_edge(a.as_str(), b.as_str(), ());
         }
         Index { graph }
+    }
+
+    /// Canonical target names in deterministic order.
+    pub fn target_names(&self) -> impl Iterator<Item = &str> {
+        self.nodes.keys().map(String::as_str)
     }
 
     pub fn counts(&self) -> (usize, usize) {

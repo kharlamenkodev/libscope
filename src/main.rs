@@ -16,6 +16,12 @@ struct Cli {
     /// Simulate removing directed links in memory. Repeat for multiple links.
     #[arg(long,num_args=2,value_names=["FROM","TO"],action=clap::ArgAction::Append)]
     without: Vec<String>,
+    /// Existing CMake build directory with File API replies. Never created or modified.
+    #[arg(long, value_name = "DIR")]
+    build_dir: Option<PathBuf>,
+    /// Configuration name inside the build directory
+    #[arg(long, value_name = "NAME", requires = "build_dir")]
+    config: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -42,6 +48,8 @@ enum Command {
     },
     /// Explain the declared relationship between two targets
     Why { from: String, to: String },
+    /// Inspect selected configuration and artifact coverage
+    Doctor,
     /// Find a shortest nonempty dependency path, or null
     Path { from: String, to: String },
     /// Write a self-contained offline HTML report to a new file
@@ -75,6 +83,16 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
             transitive,
         } => json!({"targets":graph.index().dependencies(&target,reverse,transitive)?}),
         Command::Why { from, to } => json!(graph.explain(&from, &to)?),
+        Command::Doctor => {
+            let selection = cli
+                .build_dir
+                .as_ref()
+                .map(|root| libscope::build::BuildSelection {
+                    root: root.clone(),
+                    config: cli.config.clone(),
+                });
+            json!(libscope::build::inspect(&graph, selection.as_ref())?)
+        }
         Command::Path { from, to } => json!({"path":graph.index().path(&from,&to)?}),
         Command::Report { output } => {
             let html = graph.html();

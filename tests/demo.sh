@@ -15,7 +15,23 @@ for variant in OFF ON; do
   mkdir -p "$b/.cmake/api/v1/query"
   touch "$b/.cmake/api/v1/query/codemodel-v2"
   cmake -S "$root/example" -B "$b" -DLIBSCOPE_REPAIRED="$variant" --graphviz="$b/targets.dot"
+
+  # Before compilation the requested archives are reported missing.
+  before=$("$cli" -i "$b/targets.dot" --build-dir "$b" doctor)
+  echo "$before" | jq -e '
+    .data.scope.binary == "requested" and
+    ([.data.gaps[].code] | index("missing_artifact")) != null
+  ' > /dev/null || { echo "unexpected doctor result before build: $before" >&2; exit 1; }
+
   cmake --build "$b"
+
+  # After compilation the same query finds the artifacts without any graph change.
+  after=$("$cli" -i "$b/targets.dot" --build-dir "$b" doctor)
+  echo "$after" | jq -e '
+    ([.data.gaps[].code] | index("missing_artifact")) == null and
+    .data.targets.config.artifacts[0].state == "present"
+  ' > /dev/null || { echo "unexpected doctor result after build: $after" >&2; exit 1; }
+  [ "$before" != "$after" ] || { echo "doctor result did not track compilation" >&2; exit 1; }
 
   out=$("$b/demo")
   [ "$out" = "log_calls=2" ] || { echo "unexpected demo output: $out" >&2; exit 1; }

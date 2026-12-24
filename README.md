@@ -13,6 +13,7 @@ libscope -i tests/targets.dot summary
 libscope -i tests/targets.dot cycles
 libscope -i tests/targets.dot path client logging
 libscope -i tests/targets.dot why config parser
+libscope -i tests/targets.dot doctor
 libscope -i tests/targets.dot deps parser --reverse --transitive
 libscope -i tests/targets.dot --without config parser cycles --fail
 libscope -i tests/targets.dot report demo-report.html
@@ -79,11 +80,35 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | deps NAME [--reverse] [--transitive] | sorted targets, optionally consumers or all reachable targets excluding the start |
 | path FROM TO | shortest nonempty path or null if unreachable |
 | why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links only |
+| doctor | scope, selected configuration, per-target artifact states and sorted evidence gaps |
 | report FILE | path to a newly created HTML file, existing files are protected |
 
 Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cycles --fail found cycles and still returned the result. Exit 2 means invalid input, arguments or I/O failure, with a JSON error on stderr. Help and version are human-readable. Repeat --without FROM TO to model multiple direct link removals together. This drops all scopes for each pair and never modifies the input. The HTML report represents the resulting graph.
 
 why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. The command reads only the DOT export: it needs no build tree, writes no files, and never reports a link as safe to remove. Evidence fields such as referencing archive members are reserved for a later release.
+
+doctor reports which evidence was requested and what a selected build actually provides. Pass --build-dir before the subcommand to inspect an existing CMake build directory and --config NAME to select one configuration; a build with several configurations rejects an omitted selection with exit 2, as does an unknown name. Without --build-dir the binary scope is reported `not_requested` and the result carries no missing-binary warnings. Libscope never runs CMake and never modifies the build tree.
+
+Setup recipe: the build must already contain CMake File API replies. To produce them, create a stateless codemodel-v2 query before configuring:
+
+```sh
+mkdir -p build/.cmake/api/v1/query
+touch build/.cmake/api/v1/query/codemodel-v2
+cmake -S . -B build            # re-run to regenerate the reply
+libscope -i build/targets.dot --build-dir build doctor
+```
+
+doctor maps canonical DOT target names to the referenced codemodel target replies, resolves relative artifact paths against the build root and records each artifact as present, missing or unreadable. Interface and utility targets have no expected archive and never produce a missing warning. Gaps are sorted and carry a recovery hint; a successful partial-coverage run still exits 0. Gap codes:
+
+- `no_file_api_reply` — the build directory has no File API reply; set up the query above and re-run CMake.
+- `malformed_reply` — an index or codemodel reply is not valid JSON; regenerate the build directory with a supported CMake version.
+- `incomplete_reply` — the index does not reference codemodel-v2 or a target lacks its referenced reply; re-run CMake configuration.
+- `missing_target_reply` — a referenced target reply is missing or unreadable; re-run CMake configuration.
+- `unmatched_dot_target` / `unmatched_build_target` — the DOT export and the selected configuration disagree; export the graph from the same configuration with cmake --graphviz.
+- `missing_artifact` — a requested archive or executable was not compiled yet; run cmake --build. Exit stays 0 so the coverage gap stays visible.
+- `unreadable_artifact` — the artifact exists but cannot be read; check file permissions.
+- `unsupported_kind` — object libraries and unknown target kinds provide no linkable artifact.
+- `ambiguous_mapping` — one artifact path is produced by multiple targets; inspect the build for duplicate outputs.
 
 ```json
 {"schema_version":1,"without":[],"data":{"cyclic_groups":1,"cyclic_targets":3,"links":4,"targets":4}}
@@ -92,6 +117,7 @@ why reports the declared relationship for one target pair. `direct` means a decl
 ## Design and limits
 
 - src/cmake.rs imports the default CMake DOT dialect using regex. General DOT and custom node syntax are outside the contract.
+- src/build.rs selects a configuration from CMake File API replies and reports artifact coverage as typed gaps. It reads an existing build only and invents no artifact paths.
 - src/lib.rs holds the target metadata, scoped links, petgraph index and queries. Iterative Kosaraju finds strongly connected components. Breadth-first search finds paths. Enumerating all simple cycles can be exponential, so the report exposes all internal links and one example per cyclic component.
 - src/main.rs handles clap arguments, serde_json output, exit codes and file I/O. report.html is embedded at compile time.
 - The graph describes configured CMake links. Linker symbol resolution, implicit header coupling, plugins loaded at runtime, and other builds need separate evidence. A simulated removal does not prove a build will succeed.
