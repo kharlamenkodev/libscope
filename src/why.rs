@@ -66,7 +66,7 @@ impl Graph {
             None => Vec::new(),
         };
         let symbols = selection
-            .map(|selection| symbols::collect(self, selection, from))
+            .map(|selection| symbols::collect(self, selection, from, Some(to)))
             .transpose()?;
         Ok(Explanation {
             from: from.to_owned(),

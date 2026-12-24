@@ -58,7 +58,11 @@ pub struct Gap {
 }
 
 impl Gap {
-    fn new(code: &'static str, message: impl Into<String>, hint: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        code: &'static str,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
         Gap {
             code,
             message: message.into(),
@@ -454,6 +458,26 @@ pub fn inspect(
     }
     inventory.configuration = loaded.configuration.take();
     inventory.targets = std::mem::take(&mut loaded.targets);
+    // Surface the same requested scan diagnostics as why: every present,
+    // scannable artifact is diagnosed for read failures, unsupported formats,
+    // thin archives, unreadable members and opaque LTO.
+    for coverage in inventory.targets.values() {
+        for artifact in &coverage.artifacts {
+            if artifact.state != "present" {
+                continue;
+            }
+            let standalone_object = artifact
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "o");
+            if coverage.build_kind != "static_library" && !standalone_object {
+                continue;
+            }
+            inventory
+                .gaps
+                .append(&mut crate::symbols::diagnose_artifact(&artifact.path));
+        }
+    }
     inventory.gaps.append(&mut loaded.gaps);
     inventory.gaps.sort();
     Ok(inventory)
