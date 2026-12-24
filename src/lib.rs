@@ -2,6 +2,7 @@
 pub mod build;
 pub mod cmake;
 pub mod metrics;
+pub mod simulation;
 pub mod symbols;
 pub mod why;
 use petgraph::{Direction, algo::kosaraju_scc, graphmap::DiGraphMap};

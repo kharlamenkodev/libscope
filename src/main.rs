@@ -60,6 +60,8 @@ enum Command {
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
         limit: u32,
     },
+    /// Preview removing one connection inside a cyclic group
+    Simulate { from: String, to: String },
     /// Write a self-contained offline HTML report to a new file
     Report { output: PathBuf },
 }
@@ -113,6 +115,9 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
         Command::Path { from, to } => json!({"path":graph.index().path(&from,&to)?}),
         Command::Impact { target } => json!(graph.index().impact(&target)?),
         Command::Hotspots { limit } => json!(graph.index().hotspots(limit as usize)),
+        Command::Simulate { from, to } => {
+            json!(libscope::simulation::simulate(&graph, &from, &to)?)
+        }
         Command::Report { output } => {
             let html = graph.html();
             fs::File::create_new(&output)

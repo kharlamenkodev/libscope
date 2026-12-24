@@ -19,6 +19,7 @@ libscope -i tests/targets.dot deps parser --reverse --transitive
 libscope -i tests/targets.dot --without config parser cycles --fail
 libscope -i tests/targets.dot impact parser
 libscope -i tests/targets.dot hotspots --limit 10
+libscope -i tests/targets.dot simulate config parser
 libscope -i tests/targets.dot report demo-report.html
 ```
 
@@ -102,6 +103,7 @@ Start with summary and request only the relevant subgraph or path. Pass global f
 | path FROM TO | shortest nonempty path or null if unreachable |
 | impact NAME | direct and transitive consumer names, fan-in, fan-out, consumer count, scc_size, is_cyclic and cyclic_outgoing_links |
 | hotspots [--limit N] | targets ranked by descending unique fan-in plus fan-out, then name; N defaults to 20 and must be at least 1; returned and total counts are reported |
+| simulate FROM TO | from, to, removed_scopes, before group summary, after residual groups, cyclic targets before and after, largest remaining cyclic size and remaining cyclic links |
 | why FROM TO | from, to, relationship, scopes per path hop, path and hops over declared links; with --build-dir, member-level ELF symbol observations and build coverage gaps |
 | doctor | scope, selected configuration, per-target artifact states and sorted evidence gaps |
 | report FILE | path to a newly created HTML file, existing files are protected |
@@ -111,6 +113,8 @@ Success writes one JSON object to stdout. Exit 0 means success. Exit 1 means cyc
 impact reports who depends on one target, computed on the collapsed directed index where duplicate scopes of the same pair become a single connection. fan_in and fan_out count unique incoming and outgoing connections; an explicit self-link counts once in each direct direction. direct_consumers are the sorted immediate consumers and transitive_consumers all sorted reachable consumers, excluding the target itself even on cycles, so consumers are never double counted. scc_size is the size of the target's strongly connected component, is_cyclic is true for multi-target components and for singletons with a self-link, and cyclic_outgoing_links counts the target's own outgoing connections into its component (distinct from the total links inside the component).
 
 hotspots ranks targets by descending unique fan-in plus fan-out, breaking ties by canonical name. The requested number of rows is selected by that cheap ranking before expensive transitive consumer traversals run, so limiting work also bounds runtime. The selection order is: rank all targets by connectivity, take the first N, then compute transitive consumer counts only for those rows. Both commands read the DOT alone, respect --without, and report unknown targets with exit 2; a hotspots --limit below 1 is rejected with exit 2.
+
+simulate FROM TO previews removing one declared connection that lies inside a cyclic group. before summarizes the original group (sorted members and distinct internal connections); after lists every residual cyclic group restricted to the original member set, sorted by size then members, with exact before/after cyclic target counts, the largest remaining cyclic group size (zero when no cycle remains) and the remaining cyclic links. Only the affected group is recomputed: a single internal removal can split a group but never merges separate groups, erases isolated nodes, or alters other groups, and the input DOT is never modified. removed_scopes lists every declared scope of the removed pair. A missing pair, an unknown target, or a pair that does not belong to a cyclic group exits 2 with an error JSON that points at --without FROM TO, which remains the way to remove arbitrary direct links before any command runs.
 
 why reports the declared relationship for one target pair. `direct` means a declared link connects the pair, `indirect` means a shortest declared path needs at least one intermediate target, and `unreachable` means no declared path exists; the path and hops fields are null in that case. scopes lists every declared scope for each consecutive pair on the path. Without --build-dir the command reads only the DOT export, writes no files, and never reports a link as safe to remove.
 
