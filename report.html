@@ -19,7 +19,7 @@ small,.hint{color:#526a74}small{display:block}.path{display:flex;align-items:cen
 <article id="detail"></article></main>
 <script type="application/json" id="graph-data">/*DATA*/</script>
 <script>
-const {nodes,edges,cycles}=JSON.parse(document.getElementById("graph-data").textContent);
+const {nodes,edges,cycles,suggest}=JSON.parse(document.getElementById("graph-data").textContent);
 const $=id=>document.getElementById(id), detail=$('detail'), mode=$('mode'), list=$('list'), search=$('search');
 const names=Object.keys(nodes).sort(), outgoing=new Map(), incoming=new Map(), group=new Map();
 for(const n of names){outgoing.set(n,[]);incoming.set(n,[])}
@@ -70,14 +70,37 @@ function show(n){
  }
  window.scrollTo(0,0)
 }
+function source(p,label,src){
+ const d=add(p,'details');add(d,'summary',label);
+ if(!src){add(d,'small','not requested');return}
+ const bits='observed: '+(src.observed===null?'unknown':src.observed+(src.lower_bound?' or more (partial scan; lower bound, not proof of absence)':''))+' · coverage: '+src.coverage;
+ add(d,'p',bits+(src.ambiguous?' · ambiguous: '+src.ambiguous:'')+(src.unresolved?' · unresolved: '+src.unresolved:''),'hint');
+ if(src.gaps&&src.gaps.length){const g=add(d,'details');add(g,'summary','Gaps ('+src.gaps.length+')');for(const gap of src.gaps)add(g,'small',gap.code+': '+gap.message+' — '+gap.hint)}
+}
+function ranked(i){
+ if(!suggest||JSON.stringify(suggest.group.members)!==JSON.stringify(cycles[i].members))return;
+ const box=add(detail,'section');box.id='ranked';
+ add(box,'h2','Ranked removals for '+suggest.target);
+ add(box,'p','Ordered by descending freed targets, then shrink, then name. Evidence is joined after ranking and never changes it. Estimated effort: unknown.','hint');
+ pages(box,suggest.rows,row=>{
+  const r=add(box,'div','','row');
+  target(r,row.from);add(r,'small','→');target(r,row.to);
+  add(r,'small','freed '+row.freed+' · shrink '+row.shrink);
+  const d=add(r,'details');add(d,'summary','evidence');
+  source(d,'Binary symbols',row.evidence.symbols);
+  source(d,'Header prerequisites',row.evidence.headers);
+ })
+}
 function cycle(i){
  const g=cycles[i];detail.replaceChildren();const p=add(detail,'section');
  add(p,'h1','Cyclic group '+(i+1));add(p,'p',g.members.length+' targets · '+g.links+' internal connections','warn');
  add(p,'h2','One cycle');path(p,g.path);
  add(p,'small','A → B means A depends on B. Select a target to explore both directions.');
+ if(suggest&&JSON.stringify(suggest.group.members)===JSON.stringify(g.members))btn(p,'Show ranked removals',()=>$('ranked').scrollIntoView({block:'start'}));
  const box=add(detail,'section');add(box,'h2','All internal links');
  add(box,'p','Test removal ignores one directed connection in the original graph. Each test is independent. No files change.','hint');
  rows(box,g.members.flatMap(n=>outgoing.get(n).filter(e=>group.get(e[1])===i)));
+ ranked(i);
  window.scrollTo(0,0)
 }
 function filter(){

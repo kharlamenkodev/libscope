@@ -53,7 +53,7 @@ pub struct ArtifactState {
 }
 
 /// One evidence gap with recovery guidance. Sorted by code and message.
-#[derive(Serialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Gap {
     pub code: &'static str,
     pub message: String,

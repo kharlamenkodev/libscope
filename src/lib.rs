@@ -55,8 +55,20 @@ impl Graph {
     }
 
     pub fn html(&self) -> String {
+        self.html_report(None)
+    }
+
+    /// Self-contained offline HTML report, optionally enriched with the
+    /// ranked removal suggestions for one selected cyclic group. Plain and
+    /// enriched reports share one data generator; only the enriched report
+    /// embeds a `suggest` section. The less-than escaping of embedded JSON
+    /// is identical in both.
+    pub fn html_report(&self, suggestions: Option<&suggest::Suggestions>) -> String {
         let mut data = serde_json::to_value(self).unwrap();
         data["cycles"] = serde_json::json!(self.index().cycles());
+        if let Some(suggestions) = suggestions {
+            data["suggest"] = serde_json::to_value(suggestions).unwrap();
+        }
         let payload = data.to_string().replace('<', r"\u003c");
         include_str!("../report.html").replace("/*DATA*/", &payload)
     }

@@ -68,7 +68,13 @@ enum Command {
     /// Rank candidate removals inside the cyclic group of a target
     Suggest { target: String },
     /// Write a self-contained offline HTML report to a new file
-    Report { output: PathBuf },
+    Report {
+        output: PathBuf,
+        /// Focus the report on the cyclic group of one target: ranked
+        /// removal suggestions with their observed evidence
+        #[arg(long, value_name = "TARGET")]
+        target: Option<String>,
+    },
 }
 
 fn run(cli: Cli) -> Result<(Value, bool), String> {
@@ -132,9 +138,41 @@ fn run(cli: Cli) -> Result<(Value, bool), String> {
         Command::Simulate { from, to } => {
             json!(libscope::simulation::simulate(&graph, &from, &to)?)
         }
-        Command::Suggest { target } => json!(libscope::suggest::suggest(&graph, &target)?),
-        Command::Report { output } => {
-            let html = graph.html();
+        Command::Suggest { target } => {
+            let selection = cli
+                .build_dir
+                .as_ref()
+                .map(|root| libscope::build::BuildSelection {
+                    root: root.clone(),
+                    config: cli.config.clone(),
+                });
+            json!(libscope::suggest::suggest_with_evidence(
+                &graph,
+                &target,
+                selection.as_ref(),
+                cli.depfiles.as_deref()
+            )?)
+        }
+        Command::Report { output, target } => {
+            let suggestions = target
+                .as_ref()
+                .map(|target| {
+                    let selection =
+                        cli.build_dir
+                            .as_ref()
+                            .map(|root| libscope::build::BuildSelection {
+                                root: root.clone(),
+                                config: cli.config.clone(),
+                            });
+                    libscope::suggest::suggest_with_evidence(
+                        &graph,
+                        target,
+                        selection.as_ref(),
+                        cli.depfiles.as_deref(),
+                    )
+                })
+                .transpose()?;
+            let html = graph.html_report(suggestions.as_ref());
             fs::File::create_new(&output)
                 .and_then(|mut f| f.write_all(html.as_bytes()))
                 .map_err(|e| format!("{}: {e}", output.display()))?;
